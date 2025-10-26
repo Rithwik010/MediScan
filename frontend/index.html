@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediScan - AI-Powered Health Assistant</title>
+    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Authentication Check Script -->
+    <script type="module">
+        // Import Firebase config module
+        import { getFirebaseAuth } from './firebase-config.js';
+        
+        // Check authentication status
+        async function checkAuth() {
+            try {
+                const auth = await getFirebaseAuth();
+                
+                // Check if user is logged in
+                auth.onAuthStateChanged((user) => {
+                    if (!user) {
+                        // User is not logged in, redirect to login page
+                        window.location.href = 'auth.html';
+                    } else {
+                        // User is logged in, show their email in console
+                        console.log('Welcome,', user.email);
+                        // Optionally display user info in the navbar
+                        const userInfo = document.createElement('div');
+                        userInfo.className = 'user-info';
+                        userInfo.innerHTML = `<span>Welcome, ${user.displayName || user.email}</span> | <a href="dashboard.html">Dashboard</a> | <a href="#" id="logoutBtn">Logout</a>`;
+                        document.querySelector('.nav-menu').appendChild(userInfo);
+                        
+                        // Add logout functionality
+                        document.getElementById('logoutBtn').addEventListener('click', async (e) => {
+                            e.preventDefault();
+                            const { signOut } = await import('https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js');
+                            await signOut(auth);
+                            window.location.href = 'auth.html';
+                        });
+                    }
+                });
+            } catch (error) {
+                console.error('Auth check error:', error);
+                // If Firebase is not configured, allow access without authentication
+                console.warn('Firebase not configured, allowing access without authentication');
+            }
+        }
+        
+        // Check auth on page load
+        checkAuth();
+    </script>
+</head>
+<body>
+    <!-- Navigation Bar -->
+    <nav class="navbar">
+        <div class="nav-container">
+            <div class="logo">
+                <i class="fas fa-heartbeat"></i>
+                <span>MediScan</span>
+            </div>
+            <ul class="nav-menu">
+                <li><a href="#home" class="nav-link">Home</a></li>
+                <li><a href="#symptom-checker" class="nav-link">AI Doctor</a></li>
+                <li><a href="#about" class="nav-link">About</a></li>
+                <li><a href="#hospitals" class="nav-link">Find Hospitals</a></li>
+                <li><a href="#contact" class="nav-link">Contact</a></li>
+                <li>
+                    <button id="darkModeToggle" class="dark-mode-toggle" aria-label="Toggle Dark Mode">
+                        <i class="fas fa-moon"></i>
+                    </button>
+                </li>
+            </ul>
+            <div class="hamburger">
+                <span class="bar"></span>
+                <span class="bar"></span>
+                <span class="bar"></span>
+            </div>
+        </div>
+    </nav>
+
+    <!-- Hero Section with Carousel -->
+    <section id="home" class="hero-section">
+        <div class="carousel">
+            <div class="carousel-item active">
+                <div class="carousel-content">
+                    <h1 class="fade-in">Welcome to MediScan</h1>
+                    <p class="fade-in-delay">Your AI-Powered Health Symptom Checker</p>
+                    <a href="#symptom-checker" class="cta-button fade-in-delay-2">Check Symptoms Now</a>
+                </div>
+            </div>
+            <div class="carousel-item">
+                <div class="carousel-content">
+                    <h1 class="fade-in">Instant Health Insights</h1>
+                    <p class="fade-in-delay">Choose your AI Doctor and get personalized health advice</p>
+                    <a href="#symptom-checker" class="cta-button fade-in-delay-2">Get Started</a>
+                </div>
+            </div>
+            <div class="carousel-item">
+                <div class="carousel-content">
+                    <h1 class="fade-in">Find Nearby Hospitals</h1>
+                    <p class="fade-in-delay">Locate medical facilities near you instantly</p>
+                    <a href="#hospitals" class="cta-button fade-in-delay-2">Find Hospitals</a>
+                </div>
+            </div>
+        </div>
+        <button class="carousel-control prev" onclick="moveCarousel(-1)">
+            <i class="fas fa-chevron-left"></i>
+        </button>
+        <button class="carousel-control next" onclick="moveCarousel(1)">
+            <i class="fas fa-chevron-right"></i>
+        </button>
+        <div class="carousel-indicators">
+            <span class="indicator active" onclick="goToSlide(0)"></span>
+            <span class="indicator" onclick="goToSlide(1)"></span>
+            <span class="indicator" onclick="goToSlide(2)"></span>
+        </div>
+    </section>
+
+    <!-- Features Section -->
+    <section class="features-section">
+        <div class="container">
+            <h2 class="section-title">Why Choose MediScan?</h2>
+            <div class="features-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <i class="fas fa-brain"></i>
+                    </div>
+                    <h3>AI-Powered Analysis</h3>
+                    <p>Advanced NLP models analyze your symptoms to provide accurate health insights</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <i class="fas fa-comments"></i>
+                    </div>
+                    <h3>Conversational Interface</h3>
+                    <p>Chat naturally with our AI assistant for a seamless experience</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <i class="fas fa-hospital"></i>
+                    </div>
+                    <h3>Hospital Finder</h3>
+                    <p>Locate nearby medical facilities with integrated maps and directions</p>
+                </div>
+                <div class="feature-card">
+                    <div class="feature-icon">
+                        <i class="fas fa-shield-alt"></i>
+                    </div>
+                    <h3>Reliable Information</h3>
+                    <p>Combat misinformation with evidence-based health recommendations</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+
+
+    <!-- AI Doctor Selection Section -->
+    <section id="symptom-checker" class="ai-doctor-section">
+        <div class="container">
+            <div class="ai-doctor-header">
+                <div class="ai-doctor-icon">
+                    <i class="fas fa-comments"></i>
+                    <i class="fas fa-plus-circle"></i>
+                </div>
+                <h2 class="section-title">MediScan's AI Doctor</h2>
+                <p class="section-subtitle">Choose the AI Doctor type to start a conversation.</p>
+            </div>
+            
+            <div class="ai-doctor-grid">
+                <!-- Personal AI Doctor Card -->
+                <div class="ai-doctor-card" onclick="selectDoctorType('personal')">
+                    <div class="doctor-card-header">
+                        <h3>Personal AI Doctor</h3>
+                        <div class="doctor-icon personal-icon">
+                            <i class="fas fa-user-md"></i>
+                            <i class="fas fa-comments"></i>
+                        </div>
+                    </div>
+                    <p class="doctor-description">Has memory. Uses your health data for tailored insights.</p>
+                    <div class="doctor-features">
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Remembers your health history</span>
+                        </div>
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Personalized recommendations</span>
+                        </div>
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Track symptoms over time</span>
+                        </div>
+                    </div>
+                    <button class="select-doctor-btn personal-btn">
+                        <i class="fas fa-comment-medical"></i> Chat with Personal AI Doctor
+                    </button>
+                </div>
+
+                <!-- General AI Doctor Card -->
+                <div class="ai-doctor-card" onclick="selectDoctorType('general')">
+                    <div class="doctor-card-header">
+                        <h3>General AI Doctor</h3>
+                        <div class="doctor-icon general-icon">
+                            <i class="fas fa-robot"></i>
+                            <i class="fas fa-eye-slash"></i>
+                        </div>
+                    </div>
+                    <p class="doctor-description">No memory. General advice, no previous data used.</p>
+                    <div class="doctor-features">
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Complete privacy</span>
+                        </div>
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>General health guidance</span>
+                        </div>
+                        <div class="feature-item">
+                            <i class="fas fa-check-circle"></i>
+                            <span>No data stored</span>
+                        </div>
+                    </div>
+                    <button class="select-doctor-btn general-btn">
+                        <i class="fas fa-comment-medical"></i> Chat with General AI Doctor
+                    </button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Chatbot Section -->
+    <section class="chatbot-section" id="chat-section" style="display: none;">
+        <div class="container">
+            <div class="chat-header-banner">
+                <button id="backToSelection" class="back-button">
+                    <i class="fas fa-arrow-left"></i> Back to Selection
+                </button>
+                <h2 class="section-title" id="chatTitle">Chat with AI Doctor</h2>
+            </div>
+            <div class="chatbot-container">
+                <div class="chat-window">
+                    <div class="chat-header">
+                        <div class="chat-header-info">
+                            <i class="fas fa-robot"></i>
+                            <div>
+                                <h4 id="doctorTypeName">MediScan AI</h4>
+                                <span class="status">Online</span>
+                            </div>
+                        </div>
+                        <button id="clearChat" class="icon-button">
+                            <i class="fas fa-trash"></i>
+                        </button>
+                    </div>
+                    <div id="chatMessages" class="chat-messages">
+                        <div class="message bot-message">
+                            <div class="message-avatar">
+                                <i class="fas fa-robot"></i>
+                            </div>
+                            <div class="message-content">
+                                <p>Hello! I'm your MediScan AI assistant. How can I help you today? You can ask me about symptoms, health conditions, or request nearby hospitals.</p>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="chat-input-container">
+                        <input 
+                            type="text" 
+                            id="chatInput" 
+                            placeholder="Type your message here..."
+                            autocomplete="off"
+                        >
+                        <button id="sendMessage" class="send-button">
+                            <i class="fas fa-paper-plane"></i>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Hospital Finder Section -->
+    <section id="hospitals" class="hospitals-section">
+        <div class="container">
+            <h2 class="section-title">Find Nearby Hospitals</h2>
+            <div class="hospital-finder">
+                <div class="search-box">
+                    <input 
+                        type="text" 
+                        id="locationInput" 
+                        placeholder="Enter your location or use current location"
+                    >
+                    <button id="currentLocationBtn" class="location-button">
+                        <i class="fas fa-location-crosshairs"></i> Use Current Location
+                    </button>
+                    <button id="searchHospitalsBtn" class="primary-button">
+                        <i class="fas fa-search"></i> Search Hospitals
+                    </button>
+                </div>
+                <div id="hospitalResults" class="hospital-results"></div>
+                <div id="map" class="map-container"></div>
+            </div>
+        </div>
+    </section>
+
+    <!-- About Section -->
+    <section id="about" class="about-section">
+        <div class="container">
+            <h2 class="section-title">About MediScan</h2>
+            <div class="about-content">
+                <div class="about-text">
+                    <h3>Empowering Health Decisions with AI</h3>
+                    <p>MediScan is an innovative AI-powered web application designed to help users understand potential health conditions based on their symptoms. Our advanced Natural Language Processing (NLP) model analyzes your symptoms described in plain language and provides insights into possible conditions.</p>
+                    <p>We aim to reduce dependence on unreliable online sources and minimize health misinformation by providing evidence-based, accessible health insights.</p>
+                    <div class="about-features">
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Natural language symptom description</span>
+                        </div>
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>AI-powered condition prediction</span>
+                        </div>
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Confidence and severity indicators</span>
+                        </div>
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Safe general remedy suggestions</span>
+                        </div>
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Nearby hospital information</span>
+                        </div>
+                        <div class="about-feature">
+                            <i class="fas fa-check-circle"></i>
+                            <span>Conversational chatbot interface</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="about-image">
+                    <div class="image-placeholder">
+                        <i class="fas fa-user-md"></i>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Contact Section -->
+    <section id="contact" class="contact-section">
+        <div class="container">
+            <h2 class="section-title">Contact Us</h2>
+            <div class="contact-content">
+                <div class="contact-info">
+                    <h3>Get in Touch</h3>
+                    <p>Have questions or feedback? We'd love to hear from you!</p>
+                    <div class="contact-item">
+                        <i class="fas fa-envelope"></i>
+                        <span>support@mediscan.com</span>
+                    </div>
+                    <div class="contact-item">
+                        <i class="fas fa-phone"></i>
+                        <span>+1 (555) 123-4567</span>
+                    </div>
+                    <div class="contact-item">
+                        <i class="fas fa-map-marker-alt"></i>
+                        <span>123 Health Street, Medical City, MC 12345</span>
+                    </div>
+                </div>
+                <div class="contact-form">
+                    <form id="contactForm">
+                        <input type="text" placeholder="Your Name" required>
+                        <input type="email" placeholder="Your Email" required>
+                        <textarea placeholder="Your Message" rows="5" required></textarea>
+                        <button type="submit" class="primary-button">Send Message</button>
+                    </form>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- Footer -->
+    <footer class="footer">
+        <div class="container">
+            <div class="footer-content">
+                <div class="footer-section">
+                    <h3><i class="fas fa-heartbeat"></i> MediScan</h3>
+                    <p>Your trusted AI-powered health assistant for reliable symptom analysis and health insights.</p>
+                </div>
+                <div class="footer-section">
+                    <h4>Quick Links</h4>
+                    <ul>
+                        <li><a href="#home">Home</a></li>
+                        <li><a href="#symptom-checker">Symptom Checker</a></li>
+                        <li><a href="#about">About</a></li>
+                        <li><a href="#hospitals">Find Hospitals</a></li>
+                    </ul>
+                </div>
+                <div class="footer-section">
+                    <h4>Legal</h4>
+                    <ul>
+                        <li><a href="#privacy">Privacy Policy</a></li>
+                        <li><a href="#terms">Terms of Service</a></li>
+                        <li><a href="#disclaimer">Medical Disclaimer</a></li>
+                    </ul>
+                </div>
+                <div class="footer-section">
+                    <h4>Follow Us</h4>
+                    <div class="social-links">
+                        <a href="#"><i class="fab fa-facebook"></i></a>
+                        <a href="#"><i class="fab fa-twitter"></i></a>
+                        <a href="#"><i class="fab fa-instagram"></i></a>
+                        <a href="#"><i class="fab fa-linkedin"></i></a>
+                    </div>
+                </div>
+            </div>
+            <div class="footer-bottom">
+                <p>&copy; 2025 MediScan. All rights reserved. | <strong>Medical Disclaimer:</strong> This tool is for informational purposes only and does not replace professional medical advice.</p>
+            </div>
+        </div>
+    </footer>
+
+    <!-- Floating Chat Button -->
+    <button id="floatingChatBtn" class="floating-chat-btn" title="Open Chat Assistant">
+        <i class="fas fa-comments"></i>
+    </button>
+
+    <!-- Loading Overlay -->
+    <div id="loadingOverlay" class="loading-overlay" style="display: none;">
+        <div class="spinner"></div>
+        <p>Analyzing symptoms...</p>
+    </div>
+
+    <!-- Google Maps API -->
+    <script src="https://maps.googleapis.com/maps/api/js?key=AIzaSyAWVZYIar3WMQy9lZsV7UPPv8N9Dat2Ed4&libraries=places"></script>
+    <script src="script.js"></script>
+    
+    <!-- Dark Mode Script -->
+    <script>
+        // Dark Mode Toggle
+        const darkModeToggle = document.getElementById('darkModeToggle');
+        const html = document.documentElement;
+        
+        // Check for saved dark mode preference
+        const savedTheme = localStorage.getItem('theme');
+        if (savedTheme === 'dark') {
+            html.setAttribute('data-theme', 'dark');
+            darkModeToggle.innerHTML = '<i class="fas fa-sun"></i>';
+        }
+        
+        // Toggle dark mode
+        darkModeToggle.addEventListener('click', () => {
+            const currentTheme = html.getAttribute('data-theme');
+            
+            if (currentTheme === 'dark') {
+                html.setAttribute('data-theme', 'light');
+                localStorage.setItem('theme', 'light');
+                darkModeToggle.innerHTML = '<i class="fas fa-moon"></i>';
+            } else {
+                html.setAttribute('data-theme', 'dark');
+                localStorage.setItem('theme', 'dark');
+                darkModeToggle.innerHTML = '<i class="fas fa-sun"></i>';
+            }
+        });
+    </script>
+</body>
+</html>

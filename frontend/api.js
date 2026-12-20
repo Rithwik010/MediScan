@@ -153,15 +153,51 @@ export const authAPI = {
 
 export const chatAPI = {
   // Send message to AI
-  sendMessage: async (message, doctorType, sessionId = null) => {
+  sendMessage: async (message, doctorType, sessionId = null, language = 'en', profile = null) => {
     try {
       return await apiCall('/chat/message', {
         method: 'POST',
-        body: JSON.stringify({ message, doctorType, sessionId })
+        body: JSON.stringify({ message, doctorType, sessionId, language, ...(profile && { profile }) })
       });
     } catch (error) {
       throw error;
     }
+  },
+
+  // Stream AI response — onToken called for each chunk, returns full text
+  streamMessage: async (message, doctorType, sessionId = null, language = 'en', profile = null, onToken) => {
+    const token = getAuthToken();
+    const payload = { message, doctorType, sessionId, language, ...(profile && { profile }) };
+    const response = await fetch(`${API_BASE_URL}/chat/stream`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { Authorization: `Bearer ${token}` })
+      },
+      body: JSON.stringify(payload)
+    });
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let fullText = '';
+    let sessionIdResult = sessionId;
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = decoder.decode(value, { stream: true });
+      const lines = chunk.split('\n');
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue;
+        try {
+          const data = JSON.parse(line.slice(6));
+          if (data.token) { fullText += data.token; if (onToken) onToken(data.token); }
+          if (data.done) sessionIdResult = data.sessionId;
+          if (data.error) throw new Error(data.error);
+        } catch {}
+      }
+    }
+    return { text: fullText, sessionId: sessionIdResult };
   },
 
   // Get conversation by session ID
@@ -375,6 +411,41 @@ export const analyticsAPI = {
 };
 
 // ==================
+// HEALTH REPORT API
+// ==================
+
+export const reportAPI = {
+  analyze: async (file, language = 'en') => {
+    const token = getAuthToken();
+    const formData = new FormData();
+    formData.append('report', file);
+    formData.append('language', language);
+    const response = await fetch(`${API_BASE_URL}/reports/analyze`, {
+      method: 'POST',
+      headers: { ...(token && { Authorization: `Bearer ${token}` }) },
+      body: formData
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.message || 'Analysis failed');
+    return data;
+  },
+  getHistory: async () => apiCall('/reports/history'),
+  getReport: async (id) => apiCall(`/reports/${id}`)
+};
+
+// ==================
+// REMINDER API
+// ==================
+
+export const reminderAPI = {
+  getAll: async () => apiCall('/reminders'),
+  create: async (reminder) => apiCall('/reminders', { method: 'POST', body: JSON.stringify(reminder) }),
+  update: async (id, data) => apiCall(`/reminders/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  toggle: async (id) => apiCall(`/reminders/${id}/toggle`, { method: 'PATCH' }),
+  delete: async (id) => apiCall(`/reminders/${id}`, { method: 'DELETE' })
+};
+
+// ==================
 // HEALTH CHECK
 // ==================
 
@@ -409,5 +480,7 @@ export default {
   hospital: hospitalAPI,
   analytics: analyticsAPI,
   health: healthAPI,
+  report: reportAPI,
+  reminder: reminderAPI,
   utils
 };

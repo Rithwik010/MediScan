@@ -169,6 +169,12 @@ router.post('/search-history', async (req, res) => {
       sessionId
     } = req.body;
 
+    console.log('=== SAVE SEARCH HISTORY REQUEST ===');
+    console.log('Firebase UID:', firebaseUid);
+    console.log('Search Query:', searchQuery);
+    console.log('Symptoms:', symptoms);
+    console.log('Doctor Type:', doctorType);
+
     if (!firebaseUid || !searchQuery) {
       return res.status(400).json({
         success: false,
@@ -179,11 +185,14 @@ router.post('/search-history', async (req, res) => {
     // Get user
     const user = await User.findOne({ firebaseUid });
     if (!user) {
+      console.error('User not found for UID:', firebaseUid);
       return res.status(404).json({
         success: false,
         message: 'User not found. Please sync user first.'
       });
     }
+
+    console.log('User found:', user._id, user.email);
 
     // Create search history entry
     const searchHistory = await SearchHistory.create({
@@ -194,8 +203,11 @@ router.post('/search-history', async (req, res) => {
       doctorType: doctorType || 'general',
       aiResponse,
       diagnosis,
-      sessionId
+      sessionId,
+      timestamp: new Date()
     });
+
+    console.log('Search history saved successfully:', searchHistory._id);
 
     res.status(201).json({
       success: true,

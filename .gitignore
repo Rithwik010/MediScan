@@ -3,7 +3,7 @@ node_modules/
 package-lock.json
 
 # Environment variables
-# .env (commented out to allow committing - USE WITH CAUTION)
+.env
 .env.local
 .env.*.local
 
@@ -11,6 +11,9 @@ package-lock.json
 CREDENTIALS.md
 credentials.md
 secrets.md
+*firebase-adminsdk*.json
+*service-account*.json
+*serviceaccount*.json
 
 # Logs
 logs/

@@ -1,1097 +1,1017 @@
-// Carousel Functionality
+/* MediScan — Main Frontend Script v4.0 */
+
+// ─── CONFIG ───────────────────────────────────────────────────────────────────
+const API_BASE_URL = 'http://localhost:3001/api';
+let conversationSessionId = null;
+let selectedLanguage = localStorage.getItem('mediscan_language') || 'en';
+let currentFirebaseUser = null;
+let hospitalMap = null;
+
+// ─── CAROUSEL ─────────────────────────────────────────────────────────────────
 let currentSlide = 0;
 const slides = document.querySelectorAll('.carousel-item');
 const indicators = document.querySelectorAll('.indicator');
 
-function showSlide(index) {
-    slides.forEach((slide, i) => {
-        slide.classList.remove('active');
-        indicators[i].classList.remove('active');
+function showSlide(n) {
+    if (!slides.length) return;
+    currentSlide = ((n % slides.length) + slides.length) % slides.length;
+    slides.forEach((s, i) => {
+        s.classList.toggle('active', i === currentSlide);
+        if (indicators[i]) indicators[i].classList.toggle('active', i === currentSlide);
     });
-    
-    if (index >= slides.length) {
-        currentSlide = 0;
-    } else if (index < 0) {
-        currentSlide = slides.length - 1;
+}
+function moveCarousel(dir) { showSlide(currentSlide + dir); }
+function goToSlide(n) { showSlide(n); }
+setInterval(() => moveCarousel(1), 5000);
+
+// ─── TERMS & CONDITIONS ───────────────────────────────────────────────────────
+let termsAccepted = localStorage.getItem('mediscan_terms') === 'yes';
+
+function initTermsModal() {
+    const modal = document.getElementById('termsModal');
+    const check = document.getElementById('termsCheck');
+    const agreeBtn = document.getElementById('termsAgreeBtn');
+    const chatInputEl = document.getElementById('chatInput');
+    const sendBtnEl = document.getElementById('sendMessage');
+
+    if (!modal) return;
+
+    // Lock chat until terms accepted
+    function lockChat() {
+        if (chatInputEl) { chatInputEl.disabled = true; chatInputEl.placeholder = 'Please accept Terms of Service to continue...'; }
+        if (sendBtnEl) sendBtnEl.disabled = true;
+    }
+    function unlockChat() {
+        if (chatInputEl) { chatInputEl.disabled = false; chatInputEl.placeholder = 'Describe your symptoms in detail (e.g., fever for 2 days, headache, body aches)...'; }
+        if (sendBtnEl) sendBtnEl.disabled = false;
+    }
+
+    if (!termsAccepted) {
+        lockChat();
+        // Show modal when user clicks on chat area
+        chatInputEl?.addEventListener('focus', () => { if (!termsAccepted) modal.style.display = 'flex'; }, { once: false });
+        const chatSection = document.getElementById('symptom-checker');
+        chatSection?.addEventListener('click', () => { if (!termsAccepted) modal.style.display = 'flex'; }, { once: false });
     } else {
-        currentSlide = index;
+        unlockChat();
     }
-    
-    slides[currentSlide].classList.add('active');
-    indicators[currentSlide].classList.add('active');
-}
 
-function moveCarousel(direction) {
-    showSlide(currentSlide + direction);
-}
+    check?.addEventListener('change', () => {
+        if (agreeBtn) agreeBtn.disabled = !check.checked;
+    });
 
-function goToSlide(index) {
-    showSlide(index);
-}
-
-// Auto-advance carousel
-setInterval(() => {
-    moveCarousel(1);
-}, 5000);
-
-// Doctor Type Selection
-let selectedDoctorType = null;
-let personalDoctorMemory = [];
-// Personal AI Doctor onboarding wizard state
-let personalWizardActive = false;
-let personalWizardStep = 0;
-let personalProfileDraft = {};
-let personalProfileReady = false;
-
-// Global function for back to selection (backup method)
-window.backToSelectionPage = function() {
-    const chatSection = document.getElementById('chat-section');
-    const doctorSection = document.getElementById('symptom-checker');
-    
-    if (chatSection) {
-        chatSection.style.display = 'none';
-    }
-    if (doctorSection) {
-        doctorSection.style.display = 'block';
+    agreeBtn?.addEventListener('click', () => {
+        termsAccepted = true;
+        localStorage.setItem('mediscan_terms', 'yes');
+        modal.style.display = 'none';
+        unlockChat();
+        chatInputEl?.focus();
+        // Show T&C confirmation + ask age/sex as first AI message
+        addMessage('Terms accepted ✓', true);
         setTimeout(() => {
-            doctorSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        }, 100);
-    }
-    
-    // Reset chat state
-    selectedDoctorType = null;
-    currentSessionId = null;
-    personalWizardActive = false;
-    personalWizardStep = 0;
-    personalProfileDraft = {};
-    
-    console.log('Navigated back to doctor selection');
-};
-
-// Predefined questions for Personal AI Doctor (asked in sequence)
-const personalQuestions = [
-    { key: 'age', prompt: 'First, let me get to know you better. What is your age?', type: 'number' },
-    { key: 'gender', prompt: 'What is your gender?', type: 'choice', options: ['male', 'female', 'other'] },
-    { key: 'chiefComplaint', prompt: 'What brings you here today? What symptoms or health concerns are you experiencing?', type: 'text' },
-    { key: 'symptomDuration', prompt: 'How long have you been experiencing these symptoms?', type: 'choice', options: ['less than 24 hours', '1-3 days', '4-7 days', 'more than a week', 'more than a month'] },
-    { key: 'symptomSeverity', prompt: 'On a scale of 1-10, how severe are your symptoms? (1 = mild, 10 = severe)', type: 'number' },
-    { key: 'additionalSymptoms', prompt: 'Are you experiencing any other symptoms? (e.g., fever, headache, fatigue)', type: 'text' },
-    { key: 'previousTreatment', prompt: 'Have you tried any treatments or medications for this?', type: 'choice', options: ['no, nothing yet', 'over-the-counter medication', 'home remedies', 'prescription medication'] },
-    { key: 'chronicConditions', prompt: 'Do you have any chronic health conditions? (Type conditions separated by commas, or "none")', type: 'text', quickOptions: ['none', 'diabetes', 'hypertension', 'asthma'] },
-    { key: 'allergies', prompt: 'Do you have any known allergies? (medications, foods, etc.)', type: 'text', quickOptions: ['none', 'penicillin', 'peanuts'] },
-    { key: 'currentMedications', prompt: 'Are you currently taking any medications?', type: 'text', quickOptions: ['none'] }
-];
-
-function startPersonalWizard() {
-    personalWizardActive = true;
-    personalWizardStep = 0;
-    personalProfileDraft = {};
-    personalProfileReady = false;
-    renderPersonalQuestion();
-}
-
-function renderPersonalQuestion() {
-    const q = personalQuestions[personalWizardStep];
-    if (!q) return;
-    const info = q.type === 'choice' ? 'Tap an option below or type your answer.' : 'Type your answer and press Enter.';
-    addMessage(`<strong>${q.prompt}</strong><br><small style="color:#6b7280">${info}</small>`, false, true);
-    
-    // Show quick reply options if available
-    if (q.type === 'choice' && q.options && q.options.length) {
-        renderQuickReplies(q.options);
-    } else if (q.quickOptions && q.quickOptions.length) {
-        renderQuickReplies(q.quickOptions);
-    }
-}
-
-function renderQuickReplies(options = []) {
-    const wrapper = document.createElement('div');
-    wrapper.className = 'quick-replies';
-    options.forEach(opt => {
-        const btn = document.createElement('button');
-        btn.className = 'quick-reply';
-        btn.type = 'button';
-        btn.textContent = opt;
-        btn.addEventListener('click', () => handlePersonalAnswer(opt));
-        wrapper.appendChild(btn);
+            addMessage(
+                'Thank you! To provide the most accurate advice, could you please tell me your <strong>age and biological sex</strong>? This helps me tailor my guidance appropriately.<br><br><em style="color:#6b7280;font-size:0.85rem">Rest assured, anything you share remains private and confidential.</em>',
+                false, true
+            );
+        }, 400);
     });
-    const skip = document.createElement('button');
-    skip.className = 'quick-reply secondary';
-    skip.type = 'button';
-    skip.textContent = 'Skip';
-    skip.addEventListener('click', () => handlePersonalAnswer('skip'));
-    wrapper.appendChild(skip);
-    chatMessages.appendChild(wrapper);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-function completePersonalWizard() {
-    // Process collected data
-    if (typeof personalProfileDraft.chronicConditions === 'string') {
-        const cc = personalProfileDraft.chronicConditions.trim().toLowerCase();
-        personalProfileDraft.chronicConditions = cc === 'none' || cc === '' ? [] : cc.split(',').map(s => s.trim()).filter(Boolean);
-    }
-    if (typeof personalProfileDraft.allergies === 'string') {
-        const al = personalProfileDraft.allergies.trim().toLowerCase();
-        personalProfileDraft.allergies = al === 'none' || al === '' ? [] : al.split(',').map(s => s.trim()).filter(Boolean);
-    }
-    if (typeof personalProfileDraft.currentMedications === 'string') {
-        const cm = personalProfileDraft.currentMedications.trim().toLowerCase();
-        personalProfileDraft.currentMedications = cm === 'none' || cm === '' ? [] : cm.split(',').map(s => s.trim()).filter(Boolean);
-    }
-    
-    personalProfileReady = true;
-    personalWizardActive = false;
-    
-    addMessage('Thank you for providing that information. I now have a better understanding of your situation. Let me analyze your symptoms and provide personalized recommendations.', false);
-    
-    // Automatically send the collected information to get AI analysis
-    setTimeout(() => {
-        sendInitialAnalysis();
-    }, 500);
-}
-
-async function sendInitialAnalysis() {
-    const loadingMsg = document.createElement('div');
-    loadingMsg.className = 'message bot-message loading-message';
-    loadingMsg.innerHTML = `
-        <div class="message-avatar">
-            <i class="fas fa-user-md"></i>
-        </div>
-        <div class="message-content">
-            <p>Analyzing your symptoms and medical history...</p>
-        </div>
-    `;
-    chatMessages.appendChild(loadingMsg);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-    
+// ─── AUTH (OPTIONAL — guest access allowed) ───────────────────────────────────
+async function initAuth() {
     try {
-        // Create a comprehensive message from the profile
-        const analysisMessage = `I am experiencing ${personalProfileDraft.chiefComplaint}. The symptoms have been present for ${personalProfileDraft.symptomDuration}. Severity level: ${personalProfileDraft.symptomSeverity}/10. ${personalProfileDraft.additionalSymptoms ? 'Additional symptoms: ' + personalProfileDraft.additionalSymptoms : ''}`;
-        
-        const response = await sendMessageToAPI(analysisMessage, 'personal');
-        loadingMsg.remove();
-        
-        const formatted = formatAIText(response);
-        addMessage(formatted || response, false, true);
-    } catch (error) {
-        loadingMsg.remove();
-        addMessage('I understand your concerns. Based on what you\'ve shared, I recommend monitoring your symptoms closely. If they worsen or you experience severe discomfort, please seek immediate medical attention. Feel free to ask me any questions or share updates about your condition.', false);
+        const { getFirebaseAuth } = await import('./firebase-config.js');
+        const auth = await getFirebaseAuth();
+        const { onAuthStateChanged } = await import('https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js');
+        onAuthStateChanged(auth, (user) => {
+            currentFirebaseUser = user;
+            updateAuthUI(user);
+        });
+    } catch {
+        // Firebase not configured — guest mode, full access
+        updateAuthUI(null);
     }
 }
 
-function renderProfileSummaryCard() {
-    const cc = Array.isArray(personalProfileDraft.chronicConditions) ? personalProfileDraft.chronicConditions : [];
-    const activityLevel = personalProfileDraft.physicalActivity && personalProfileDraft.physicalActivity.level ? personalProfileDraft.physicalActivity.level : 'unknown';
-    const card = document.createElement('div');
-    card.className = 'profile-summary-card';
-    card.innerHTML = `
-        <div class="profile-summary-header">
-            <i class="fas fa-id-card"></i>
-            <h5>Profile Summary</h5>
-        </div>
-        <div class="profile-summary-grid">
-            <div class="profile-summary-item"><span>Age</span><strong>${personalProfileDraft.age ?? '—'}</strong></div>
-            <div class="profile-summary-item"><span>Gender</span><strong>${personalProfileDraft.gender ?? '—'}</strong></div>
-            <div class="profile-summary-item"><span>Height</span><strong>${personalProfileDraft.heightCm ? `${personalProfileDraft.heightCm} cm` : '—'}</strong></div>
-            <div class="profile-summary-item"><span>Weight</span><strong>${personalProfileDraft.weightKg ? `${personalProfileDraft.weightKg} kg` : '—'}</strong></div>
-            <div class="profile-summary-item"><span>BMI</span><strong>${personalProfileDraft.bmi ? `${personalProfileDraft.bmi} (${personalProfileDraft.bmiCategory})` : '—'}</strong></div>
-            <div class="profile-summary-item"><span>Smoking</span><strong>${personalProfileDraft.smokingIntensity ?? '—'}</strong></div>
-            <div class="profile-summary-item"><span>Alcohol</span><strong>${personalProfileDraft.alcoholIntake ?? '—'}</strong></div>
-            <div class="profile-summary-item"><span>Activity</span><strong>${activityLevel}</strong></div>
-            <div class="profile-summary-item full"><span>Chronic Conditions</span><strong>${cc.length ? cc.join(', ') : 'None'}</strong></div>
-        </div>
-        <div class="profile-summary-actions">
-            <button class="profile-btn confirm"><i class="fas fa-check"></i> Use this profile</button>
-            <button class="profile-btn secondary restart"><i class="fas fa-redo"></i> Restart</button>
-        </div>
-    `;
-    chatMessages.appendChild(card);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-
-    const confirmBtn = card.querySelector('.profile-btn.confirm');
-    const restartBtn = card.querySelector('.profile-btn.restart');
-
-    confirmBtn.addEventListener('click', () => {
-        addMessage('Profile confirmed. You can now describe your symptoms for personalized analysis.', false);
-        card.remove();
-    });
-
-    restartBtn.addEventListener('click', () => {
-        personalWizardActive = false;
-        personalWizardStep = 0;
-        personalProfileDraft = {};
-        personalProfileReady = false;
-        card.remove();
-        addMessage('Okay, let’s restart your quick profile questions.', false);
-        startPersonalWizard();
-    });
-}
-
-function handlePersonalAnswer(answer) {
-    const q = personalQuestions[personalWizardStep];
-    if (!q) return;
-    document.querySelectorAll('.quick-replies').forEach(el => el.remove());
-    if (answer !== 'skip') {
-        addMessage(String(answer), true);
-        if (q.type === 'number') {
-            const num = parseFloat(answer);
-            if (!isNaN(num)) personalProfileDraft[q.key] = num;
-        } else if (q.type === 'choice') {
-            personalProfileDraft[q.key] = answer;
-        } else {
-            personalProfileDraft[q.key] = answer;
-        }
-    }
-    personalWizardStep += 1;
-    if (personalWizardStep >= personalQuestions.length) {
-        completePersonalWizard();
+function updateAuthUI(user) {
+    const authArea = document.getElementById('authArea');
+    if (!authArea) return;
+    if (user) {
+        authArea.innerHTML = `
+            <span class="user-greeting">Hi, ${user.displayName || user.email?.split('@')[0]}</span>
+            <a href="dashboard.html">Dashboard</a>
+            <a href="#" id="logoutBtn">Logout</a>`;
+        document.getElementById('logoutBtn')?.addEventListener('click', async (e) => {
+            e.preventDefault();
+            try {
+                const { signOut } = await import('https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js');
+                const { getFirebaseAuth } = await import('./firebase-config.js');
+                await signOut(await getFirebaseAuth());
+            } catch {}
+        });
     } else {
-        renderPersonalQuestion();
+        authArea.innerHTML = `<a href="auth.html" class="login-link"><i class="fas fa-user"></i> Login</a>`;
     }
 }
 
-function selectDoctorType(type) {
-    selectedDoctorType = type;
-    conversationSessionId = null; // Reset session for new conversation
-    
-    // Hide AI doctor selection section
-    document.querySelector('.ai-doctor-section').style.display = 'none';
-    
-    // Show chat section
-    const chatSection = document.getElementById('chat-section');
-    chatSection.style.display = 'block';
-    
-    // Update chat title and doctor name
-    const doctorTypeName = document.getElementById('doctorTypeName');
-    const chatTitle = document.getElementById('chatTitle');
-    const chatMessagesElement = document.getElementById('chatMessages');
-    
-    if (type === 'personal') {
-        doctorTypeName.textContent = 'Personal AI Doctor';
-        chatTitle.textContent = 'Chat with Personal AI Doctor';
-        
-        // Clear messages and show conversational greeting
-        chatMessagesElement.innerHTML = `
-            <div class="message bot-message">
-                <div class="message-avatar">
-                    <i class="fas fa-user-md"></i>
-                </div>
-                <div class="message-content">
-                    <p>Hello! I'm your Personal AI Doctor. I'll ask you a few important questions to understand your health situation better and provide personalized recommendations.</p>
-                    <p>This will only take a couple of minutes. Let's get started!</p>
-                </div>
-            </div>
-        `;
-        // Start the guided questionnaire
-        startPersonalWizard();
-    } else {
-        doctorTypeName.textContent = 'General AI Doctor';
-        chatTitle.textContent = 'Chat with General AI Doctor';
-        
-        // Clear messages and show general greeting
-        chatMessagesElement.innerHTML = `
-            <div class="message bot-message">
-                <div class="message-avatar">
-                    <i class="fas fa-stethoscope"></i>
-                </div>
-                <div class="message-content">
-                    <p>Hello! I'm your General AI Doctor. I provide general health advice and can help identify potential health concerns. How can I assist you today?</p>
-                </div>
-            </div>
-        `;
-    }
-    
-    // Scroll to chat section
-    chatSection.scrollIntoView({ behavior: 'smooth' });
-}
-
-// Explicit listeners for doctor selection buttons to ensure clicks always work
-const personalDoctorBtn = document.querySelector('.select-doctor-btn.personal-btn');
-if (personalDoctorBtn) {
-    personalDoctorBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        selectDoctorType('personal');
+// ─── LANGUAGE SELECTOR ────────────────────────────────────────────────────────
+function initLanguageSelector() {
+    const sel = document.getElementById('languageSelect');
+    if (!sel) return;
+    sel.value = selectedLanguage;
+    sel.addEventListener('change', () => {
+        selectedLanguage = sel.value;
+        localStorage.setItem('mediscan_language', selectedLanguage);
     });
 }
 
-const generalDoctorBtn = document.querySelector('.select-doctor-btn.general-btn');
-if (generalDoctorBtn) {
-    generalDoctorBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        selectDoctorType('general');
-    });
-}
-
-// Mobile Navigation Toggle
-const hamburger = document.querySelector('.hamburger');
-const navMenu = document.querySelector('.nav-menu');
-
-hamburger.addEventListener('click', () => {
-    navMenu.classList.toggle('active');
-});
-
-// Close mobile menu when clicking on a link
-document.querySelectorAll('.nav-link').forEach(link => {
-    link.addEventListener('click', () => {
-        navMenu.classList.remove('active');
-    });
-});
-
-// Chatbot Functionality
+// ─── CHAT UTILITIES ───────────────────────────────────────────────────────────
 const chatMessages = document.getElementById('chatMessages');
 const chatInput = document.getElementById('chatInput');
-const sendMessage = document.getElementById('sendMessage');
-const clearChat = document.getElementById('clearChat');
-const floatingChatBtn = document.getElementById('floatingChatBtn');
-const loadingOverlay = document.getElementById('loadingOverlay');
+const sendBtn = document.getElementById('sendMessage');
+const clearBtn = document.getElementById('clearChat');
 
-// Sample disease database for chatbot responses
-const diseaseDatabase = [
-    {
-        name: "Common Cold",
-        keywords: ["cold", "runny nose", "sneezing", "cough", "sore throat", "congestion"],
-        description: "A viral infection of your nose and throat. It's usually harmless and symptoms typically resolve within a week.",
-        severity: "mild",
-        remedies: [
-            "Get plenty of rest",
-            "Stay hydrated with water, warm liquids, and soup",
-            "Use a humidifier",
-            "Gargle with warm salt water",
-            "Take over-the-counter pain relievers if needed"
-        ]
-    },
-    {
-        name: "Influenza (Flu)",
-        keywords: ["flu", "fever", "body aches", "fatigue", "chills", "headache"],
-        description: "A contagious respiratory illness caused by influenza viruses. More severe than a common cold.",
-        severity: "moderate",
-        remedies: [
-            "Rest and stay home",
-            "Drink plenty of fluids",
-            "Consider antiviral medications (consult doctor within 48 hours)",
-            "Take fever reducers as needed"
-        ]
-    }
-];
-
-// Chatbot response templates
-const chatbotResponses = {
-    greetings: ["hello", "hi", "hey", "good morning", "good afternoon", "good evening"],
-    symptoms: ["symptom", "feel", "experiencing", "have", "pain", "ache", "sick"],
-    hospitals: ["hospital", "clinic", "doctor", "medical", "emergency", "near me"],
-    thanks: ["thank", "thanks", "appreciate"],
-};
-
-function getBotResponse(message) {
-    const lowerMessage = message.toLowerCase();
-    
-    // Store message in personal doctor memory if applicable
-    if (selectedDoctorType === 'personal') {
-        personalDoctorMemory.push({
-            message: message,
-            timestamp: new Date()
-        });
-    }
-    
-    // Check for greetings
-    if (chatbotResponses.greetings.some(greeting => lowerMessage.includes(greeting))) {
-        if (selectedDoctorType === 'personal') {
-            return "Hello! As your Personal AI Doctor, I'm here to provide tailored health insights. I remember our conversations to better assist you. What health concerns would you like to discuss today?";
-        } else {
-            return "Hello! I'm your General AI Doctor. I provide general health advice without storing any data. How can I help you today?";
-        }
-    }
-    
-    // Check for symptom-related queries and provide disease-specific advice
-    let foundDisease = null;
-    diseaseDatabase.forEach(disease => {
-        if (!foundDisease) {
-            disease.keywords.forEach(keyword => {
-                if (lowerMessage.includes(keyword.toLowerCase())) {
-                    foundDisease = disease;
-                }
-            });
-        }
-    });
-    
-    if (foundDisease) {
-        let response = `Based on your symptoms, you might be experiencing <strong>${foundDisease.name}</strong>.<br><br>`;
-        response += `<strong>Description:</strong> ${foundDisease.description}<br><br>`;
-        response += `<strong>Severity:</strong> ${foundDisease.severity.charAt(0).toUpperCase() + foundDisease.severity.slice(1)}<br><br>`;
-        response += `<strong>Recommended actions:</strong><br>`;
-        response += '<ul style="margin-left: 1.5rem; margin-top: 0.5rem;">';
-        foundDisease.remedies.forEach(remedy => {
-            response += `<li>${remedy}</li>`;
-        });
-        response += '</ul>';
-        response += '<br><em style="color: #f59e0b;">⚠️ This is for informational purposes only. Please consult a healthcare professional for proper diagnosis.</em>';
-        
-        return response;
-    }
-    
-    // Check for symptoms
-    if (chatbotResponses.symptoms.some(word => lowerMessage.includes(word))) {
-        return "I understand you're experiencing symptoms. Could you describe them in more detail? For example, mention any pain, fever, duration, or other discomfort you're feeling. This will help me provide better guidance.";
-    }
-    
-    // Check for hospital queries
-    if (chatbotResponses.hospitals.some(word => lowerMessage.includes(word))) {
-        return "I can help you find nearby hospitals! Please scroll down to the 'Find Nearby Hospitals' section, or click <a href='#hospitals' style='color: var(--primary-color); font-weight: bold;'>here</a>. You can use your current location or enter a specific address to find medical facilities near you.";
-    }
-    
-    // Check for thanks
-    if (chatbotResponses.thanks.some(word => lowerMessage.includes(word))) {
-        return "You're welcome! I'm always here to help. Feel free to ask me anything about your health concerns. Stay healthy! 😊";
-    }
-    
-    // Default response
-    return "I'm here to help! You can:<br>• Describe your symptoms for analysis<br>• Ask about specific health conditions<br>• Find nearby hospitals<br>• Get general health advice<br><br>What would you like to know?";
+function addMessage(content, isUser = false, isHTML = false) {
+    if (!chatMessages) return;
+    const div = document.createElement('div');
+    div.className = `message ${isUser ? 'user-message' : 'bot-message'}`;
+    div.innerHTML = `
+        <div class="message-avatar">
+            <i class="fas fa-${isUser ? 'user' : 'stethoscope'}"></i>
+        </div>
+        <div class="message-content">${isHTML ? content : `<p>${escapeHtml(content)}</p>`}</div>`;
+    chatMessages.appendChild(div);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
-// API Configuration
-const API_BASE_URL = 'http://localhost:3001/api';
-let conversationSessionId = null;
-
-// Function to send message to backend API
-async function sendMessageToAPI(message, doctorType) {
-    try {
-        const payload = {
-            message: message,
-            doctorType: doctorType,
-            sessionId: conversationSessionId
-        };
-        if (doctorType === 'personal' && personalProfileReady) {
-            payload.profile = {
-                age: personalProfileDraft.age,
-                gender: personalProfileDraft.gender,
-                chiefComplaint: personalProfileDraft.chiefComplaint,
-                symptomDuration: personalProfileDraft.symptomDuration,
-                symptomSeverity: personalProfileDraft.symptomSeverity,
-                additionalSymptoms: personalProfileDraft.additionalSymptoms,
-                previousTreatment: personalProfileDraft.previousTreatment,
-                chronicConditions: personalProfileDraft.chronicConditions || [],
-                allergies: personalProfileDraft.allergies || [],
-                currentMedications: personalProfileDraft.currentMedications || [],
-                bmi: personalProfileDraft.bmi,
-                bmiCategory: personalProfileDraft.bmiCategory,
-                smokingIntensity: personalProfileDraft.smokingIntensity,
-                alcoholIntake: personalProfileDraft.alcoholIntake,
-                physicalActivity: personalProfileDraft.physicalActivity || { level: 'unknown' }
-            };
-        }
-
-        const response = await fetch(`${API_BASE_URL}/chat/message`, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json'
-            },
-            body: JSON.stringify(payload)
-        });
-
-        const data = await response.json();
-        
-        if (data.success) {
-            // Store session ID for conversation continuity
-            if (data.data.sessionId) {
-                conversationSessionId = data.data.sessionId;
-            }
-            // Backend returns `response` text
-            return data.data.response;
-        } else {
-            console.error('API Error:', data.message);
-            return getBotResponse(message); // Fallback to static responses
-        }
-    } catch (error) {
-        console.error('Network Error:', error);
-        return getBotResponse(message); // Fallback to static responses
-    }
+function escapeHtml(str) {
+    return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
 }
 
 function formatAIText(text) {
     if (!text) return '';
-    const lines = text.split('\n');
     let html = '';
-    let inOl = false, inUl = false;
-    const endLists = () => { if (inOl) { html += '</ol>'; inOl = false; } if (inUl) { html += '</ul>'; inUl = false; } };
-    for (const raw of lines) {
+    let inUl = false, inOl = false;
+
+    const endLists = () => {
+        if (inOl) { html += '</ol>'; inOl = false; }
+        if (inUl) { html += '</ul>'; inUl = false; }
+    };
+    const inlineFmt = (t) => t
+        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.*?)\*/g, '<em>$1</em>');
+
+    for (const raw of text.split('\n')) {
         const line = raw.trim();
         if (!line) continue;
         if (/^\d+\.\s/.test(line)) {
             if (!inOl) { endLists(); html += '<ol class="ai-list">'; inOl = true; }
-            let content = line.replace(/^\d+\.\s/, '');
-            content = content.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-            html += `<li>${content}</li>`;
-        } else if (/^[•\-]\s/.test(line)) {
+            html += `<li>${inlineFmt(line.replace(/^\d+\.\s/, ''))}</li>`;
+        } else if (/^[•\-\*]\s/.test(line)) {
             if (!inUl) { endLists(); html += '<ul class="ai-list">'; inUl = true; }
-            let content = line.replace(/^[•\-]\s/, '');
-            content = content.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-            html += `<li>${content}</li>`;
+            html += `<li>${inlineFmt(line.replace(/^[•\-\*]\s/, ''))}</li>`;
         } else {
             endLists();
-            let formatted = line;
-            formatted = formatted.replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>');
-            html += `<p>${formatted}</p>`;
+            html += `<p>${inlineFmt(line)}</p>`;
         }
     }
     endLists();
     return html;
 }
 
-function addMessage(message, isUser = false, isHTML = false) {
-    const messageDiv = document.createElement('div');
-    messageDiv.className = `message ${isUser ? 'user-message' : 'bot-message'}`;
-    
-    messageDiv.innerHTML = `
-        <div class="message-avatar">
-            <i class="fas fa-${isUser ? 'user' : (selectedDoctorType === 'personal' ? 'user-md' : 'stethoscope')}"></i>
-        </div>
-        <div class="message-content">${isHTML ? message : `<p>${message}</p>`}</div>
-    `;
-    
-    chatMessages.appendChild(messageDiv);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-}
+// ─── STREAMING AI CHAT ────────────────────────────────────────────────────────
+async function sendMessageToAPI(message) {
+    if (!chatMessages) return null;
 
-sendMessage.addEventListener('click', async () => {
-    const message = chatInput.value.trim();
-    
-    if (!message) return;
-    
-    // Add user message
-    addMessage(message, true);
-    chatInput.value = '';
-    
-    // Show loading indicator
-    const loadingMsg = document.createElement('div');
-    loadingMsg.className = 'message bot-message loading-message';
-    loadingMsg.innerHTML = `
-        <div class="message-avatar">
-            <i class="fas fa-${selectedDoctorType === 'personal' ? 'user-md' : 'stethoscope'}"></i>
-        </div>
-        <div class="message-content">
-            <p>Analyzing your symptoms...</p>
-        </div>
-    `;
-    chatMessages.appendChild(loadingMsg);
+    // Create streaming bubble
+    const bubble = document.createElement('div');
+    bubble.className = 'message bot-message';
+    bubble.innerHTML = `
+        <div class="message-avatar"><i class="fas fa-stethoscope"></i></div>
+        <div class="message-content" id="active-stream"><span class="typing-cursor">▍</span></div>`;
+    chatMessages.appendChild(bubble);
     chatMessages.scrollTop = chatMessages.scrollHeight;
-    
+    const contentEl = bubble.querySelector('#active-stream');
+
+    let accumulated = '';
     try {
-        // If onboarding is active in personal mode, treat input as answer
-        if (selectedDoctorType === 'personal' && personalWizardActive) {
-            handlePersonalAnswer(message);
-            loadingMsg.remove();
-            return;
-        }
-
-        // Send message to backend API
-        const response = await sendMessageToAPI(message, selectedDoctorType || 'general');
-        
-        // Remove loading message
-        loadingMsg.remove();
-        
-        // Add bot response with rich formatting
-        const formatted = formatAIText(response);
-        addMessage(formatted || response, false, true);
-        
-        // Check if response indicates severe condition and offer hospital finder
-        if (isSevereCondition(response)) {
-            setTimeout(() => {
-                showHospitalFinderSuggestion();
-            }, 1000);
-        }
-    } catch (error) {
-        // Remove loading message
-        loadingMsg.remove();
-        
-        // Fallback to static response
-        const fallbackResponse = getBotResponse(message);
-        addMessage(fallbackResponse, false);
-    }
-});
-
-// Allow sending message with Enter key
-chatInput.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-        sendMessage.click();
-    }
-});
-
-clearChat.addEventListener('click', () => {
-    // Reset session ID
-    conversationSessionId = null;
-    
-    // Keep only the initial greeting message based on doctor type
-    if (selectedDoctorType === 'personal') {
-        chatMessages.innerHTML = `
-            <div class="message bot-message">
-                <div class="message-avatar">
-                    <i class="fas fa-user-md"></i>
-                </div>
-                <div class="message-content">
-                    <p>Hello! I'm your Personal AI Doctor. I'll ask you a few important questions to understand your health situation better and provide personalized recommendations.</p>
-                    <p>This will only take a couple of minutes. Let's get started!</p>
-                </div>
-            </div>
-        `;
-        // Clear personal memory and restart questionnaire
-        personalDoctorMemory = [];
-        personalWizardActive = false;
-        personalWizardStep = 0;
-        personalProfileDraft = {};
-        personalProfileReady = false;
-        startPersonalWizard();
-    } else if (selectedDoctorType === 'general') {
-        chatMessages.innerHTML = `
-            <div class="message bot-message">
-                <div class="message-avatar">
-                    <i class="fas fa-stethoscope"></i>
-                </div>
-                <div class="message-content">
-                    <p>Hello! I'm your General AI Doctor. I provide general health advice and can help identify potential health concerns. How can I assist you today?</p>
-                </div>
-            </div>
-        `;
-    } else {
-        chatMessages.innerHTML = `
-            <div class="message bot-message">
-                <div class="message-avatar">
-                    <i class="fas fa-stethoscope"></i>
-                </div>
-                <div class="message-content">
-                    <p>Hello! I'm your MediScan AI assistant. How can I help you today? You can ask me about symptoms, health conditions, or request nearby hospitals.</p>
-                </div>
-            </div>
-        `;
-    }
-});
-
-// Helper function to detect severe conditions from AI response
-function isSevereCondition(responseText) {
-    const severeKeywords = [
-        'emergency', 'severe', 'critical', 'urgent', 'immediate medical attention',
-        'call 911', 'emergency room', 'ER', 'chest pain', 'heart attack',
-        'stroke', 'difficulty breathing', 'severe bleeding', 'unconscious',
-        'serious', 'life-threatening', 'seek immediate care', 'moderate to severe',
-        'high severity', 'requires urgent', 'see a doctor immediately'
-    ];
-    
-    const lowerResponse = responseText.toLowerCase();
-    return severeKeywords.some(keyword => lowerResponse.includes(keyword));
-}
-
-// Show hospital finder suggestion when condition is severe
-function showHospitalFinderSuggestion() {
-    const suggestionCard = document.createElement('div');
-    suggestionCard.className = 'hospital-suggestion-card';
-    suggestionCard.innerHTML = `
-        <div style="display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem;">
-            <i class="fas fa-hospital" style="font-size: 2rem; color: #ef4444;"></i>
-            <div>
-                <h4 style="margin: 0; color: #ef4444;">Your condition may require medical attention</h4>
-                <p style="margin: 0.25rem 0 0 0; font-size: 0.9rem; color: #6b7280;">Would you like to find nearby hospitals?</p>
-            </div>
-        </div>
-        <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-            <button onclick="findNearbyHospitalsAuto()" class="hospital-btn primary">
-                <i class="fas fa-map-marker-alt"></i> Find Hospitals Near Me
-            </button>
-            <button onclick="scrollToHospitalSection()" class="hospital-btn secondary">
-                <i class="fas fa-search"></i> Manual Search
-            </button>
-            <button onclick="dismissHospitalSuggestion(this)" class="hospital-btn tertiary">
-                <i class="fas fa-times"></i> Dismiss
-            </button>
-        </div>
-    `;
-    chatMessages.appendChild(suggestionCard);
-    chatMessages.scrollTop = chatMessages.scrollHeight;
-}
-
-// Auto find hospitals using geolocation
-async function findNearbyHospitalsAuto() {
-    if (!navigator.geolocation) {
-        alert('Geolocation is not supported by your browser. Please use manual search.');
-        scrollToHospitalSection();
-        return;
-    }
-    
-    dismissHospitalSuggestion();
-    
-    addMessage('🔍 Finding hospitals near your location...', false);
-    
-    navigator.geolocation.getCurrentPosition(
-        async (position) => {
-            const { latitude, longitude } = position.coords;
-            await findHospitalsWithGoogleMaps(latitude, longitude);
-        },
-        (error) => {
-            addMessage('Unable to get your location. Please try manual search below.', false);
-            scrollToHospitalSection();
-        }
-    );
-}
-
-// Find hospitals using Google Maps Places API
-async function findHospitalsWithGoogleMaps(lat, lng) {
-    try {
-        const location = new google.maps.LatLng(lat, lng);
-        const map = new google.maps.Map(document.createElement('div'));
-        
-        const service = new google.maps.places.PlacesService(map);
-        const request = {
-            location: location,
-            radius: 5000, // 5km radius
-            type: 'hospital',
-            keyword: 'hospital emergency medical center'
-        };
-        
-        service.nearbySearch(request, (results, status) => {
-            if (status === google.maps.places.PlacesServiceStatus.OK && results.length > 0) {
-                displayGoogleMapsHospitals(results.slice(0, 5), lat, lng);
-            } else {
-                addMessage('No hospitals found nearby. Please try manual search.', false);
-                scrollToHospitalSection();
-            }
+        const token = localStorage.getItem('mediscan_token');
+        const resp = await fetch(`${API_BASE_URL}/chat/stream`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {})
+            },
+            body: JSON.stringify({
+                message,
+                doctorType: 'general',
+                language: selectedLanguage,
+                sessionId: conversationSessionId
+            })
         });
-    } catch (error) {
-        console.error('Google Maps error:', error);
-        addMessage('Error finding hospitals. Please try manual search.', false);
-        scrollToHospitalSection();
+
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const chunk = decoder.decode(value, { stream: true });
+            for (const line of chunk.split('\n')) {
+                if (!line.startsWith('data: ')) continue;
+                try {
+                    const data = JSON.parse(line.slice(6));
+                    if (data.token) {
+                        accumulated += data.token;
+                        contentEl.innerHTML = formatAIText(accumulated) + '<span class="typing-cursor">▍</span>';
+                        chatMessages.scrollTop = chatMessages.scrollHeight;
+                    }
+                    if (data.done && data.sessionId) conversationSessionId = data.sessionId;
+                    if (data.error) throw new Error(data.error);
+                } catch (e) {
+                    if (e.message && e.message !== 'Unexpected end of JSON input') {
+                        // ignore parse errors on incomplete chunks
+                    }
+                }
+            }
+        }
+        contentEl.innerHTML = formatAIText(accumulated);
+        contentEl.removeAttribute('id');
+
+        // If AI recommended tests, show in-chat upload card
+        if (!testUploadShown && detectsTestRecommendation(accumulated)) {
+            setTimeout(showTestUploadCard, 600);
+        }
+
+        return accumulated;
+    } catch (err) {
+        console.error('Streaming error:', err.message);
+        bubble.remove();
+        return null;
     }
 }
 
-// Display hospitals from Google Maps in chat
-function displayGoogleMapsHospitals(hospitals, userLat, userLng) {
-    let hospitalHTML = '<div class="hospitals-list-card"><h4>🏥 Nearby Hospitals</h4>';
-    
-    hospitals.forEach((hospital, index) => {
-        const rating = hospital.rating || 'N/A';
-        const address = hospital.vicinity || 'Address not available';
-        const isOpen = hospital.opening_hours?.open_now ? '🟢 Open Now' : '🔴 Closed';
-        
-        // Calculate distance
-        const hospitalLat = hospital.geometry.location.lat();
-        const hospitalLng = hospital.geometry.location.lng();
-        const distance = calculateDistance(userLat, userLng, hospitalLat, hospitalLng);
-        
-        hospitalHTML += `
-            <div class="hospital-item">
-                <div class="hospital-header">
-                    <strong>${index + 1}. ${hospital.name}</strong>
-                    <span class="hospital-status">${isOpen}</span>
-                </div>
-                <p style="margin: 0.25rem 0; color: #6b7280; font-size: 0.9rem;">
-                    <i class="fas fa-map-marker-alt"></i> ${address}
-                </p>
-                <p style="margin: 0.25rem 0; font-size: 0.9rem;">
-                    <i class="fas fa-star" style="color: #fbbf24;"></i> ${rating} | 
-                    <i class="fas fa-route"></i> ${distance}
-                </p>
-                <button onclick="getDirectionsToHospital(${hospitalLat}, ${hospitalLng}, '${hospital.name.replace(/'/g, "\\'")}')" 
-                        class="directions-btn">
-                    <i class="fas fa-directions"></i> Get Directions
-                </button>
-            </div>
-        `;
-    });
-    
-    hospitalHTML += '</div>';
-    addMessage(hospitalHTML, false, true);
-}
+sendBtn?.addEventListener('click', async () => {
+    const msg = chatInput.value.trim();
+    if (!msg) return;
 
-// Calculate distance between two points (Haversine formula)
-function calculateDistance(lat1, lon1, lat2, lon2) {
-    const R = 6371; // Radius of Earth in kilometers
-    const dLat = (lat2 - lat1) * Math.PI / 180;
-    const dLon = (lon2 - lon1) * Math.PI / 180;
-    const a = Math.sin(dLat/2) * Math.sin(dLat/2) +
-              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-              Math.sin(dLon/2) * Math.sin(dLon/2);
-    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-    const distance = R * c;
-    
-    if (distance < 1) {
-        return Math.round(distance * 1000) + ' m';
+    addMessage(msg, true);
+    chatInput.value = '';
+    sendBtn.disabled = true;
+    sendBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i>';
+
+    const resp = await sendMessageToAPI(msg);
+
+    if (resp === null) {
+        addMessage('Could not reach the server. Please make sure the backend is running (port 3001).', false);
+    } else if (isSevereCondition(resp)) {
+        setTimeout(showHospitalSuggestion, 800);
     }
-    return distance.toFixed(1) + ' km';
-}
 
-// Get directions to hospital
-function getDirectionsToHospital(lat, lng, hospitalName) {
-    const url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&destination_place_id=${encodeURIComponent(hospitalName)}`;
-    window.open(url, '_blank');
-}
-
-// Scroll to hospital finder section
-function scrollToHospitalSection() {
-    document.getElementById('hospitals').scrollIntoView({ behavior: 'smooth' });
-}
-
-// Dismiss hospital suggestion
-function dismissHospitalSuggestion(button) {
-    const card = button ? button.closest('.hospital-suggestion-card') : document.querySelector('.hospital-suggestion-card');
-    if (card) card.remove();
-}
-
-// Floating chat button - scroll to chatbot section
-floatingChatBtn.addEventListener('click', () => {
-    document.querySelector('.chatbot-section').scrollIntoView({ behavior: 'smooth' });
+    sendBtn.disabled = false;
+    sendBtn.innerHTML = '<i class="fas fa-paper-plane"></i> Send';
 });
 
-// Hospital Finder Functionality
-const locationInput = document.getElementById('locationInput');
-const currentLocationBtn = document.getElementById('currentLocationBtn');
-const searchHospitalsBtn = document.getElementById('searchHospitalsBtn');
-const hospitalResults = document.getElementById('hospitalResults');
-const map = document.getElementById('map');
-
-// Sample hospital data
-const sampleHospitals = [
-    {
-        name: "City General Hospital",
-        address: "123 Main Street, Medical District",
-        phone: "+1 (555) 123-4567",
-        distance: "0.5 miles",
-        type: "General Hospital",
-        rating: "4.5"
-    },
-    {
-        name: "St. Mary's Medical Center",
-        address: "456 Oak Avenue, Downtown",
-        phone: "+1 (555) 234-5678",
-        distance: "1.2 miles",
-        type: "Medical Center",
-        rating: "4.7"
-    },
-    {
-        name: "Emergency Care Clinic",
-        address: "789 Elm Street, West Side",
-        phone: "+1 (555) 345-6789",
-        distance: "1.8 miles",
-        type: "Urgent Care",
-        rating: "4.3"
-    },
-    {
-        name: "Children's Hospital",
-        address: "321 Park Road, North District",
-        phone: "+1 (555) 456-7890",
-        distance: "2.3 miles",
-        type: "Specialized Hospital",
-        rating: "4.9"
+chatInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendBtn.click();
     }
+});
+
+clearBtn?.addEventListener('click', () => {
+    conversationSessionId = null;
+    testUploadShown = false;
+    if (!chatMessages) return;
+    chatMessages.innerHTML = `
+        <div class="message bot-message">
+            <div class="message-avatar"><i class="fas fa-stethoscope"></i></div>
+            <div class="message-content">
+                <p>Hello! I'm MediScan's AI Doctor.</p>
+                <p style="color:#ef4444;font-size:0.85rem"><strong>⚠️ If this is an emergency, call 112 immediately.</strong></p>
+            </div>
+        </div>`;
+    if (termsAccepted) {
+        setTimeout(() => addMessage(
+            'To provide the most accurate advice, could you please tell me your <strong>age and biological sex</strong>? This helps me tailor my guidance appropriately.',
+            false, true
+        ), 300);
+    }
+});
+
+function isSevereCondition(text) {
+    const keywords = ['emergency','severe','critical','urgent','immediate medical','call 112','chest pain','heart attack','stroke','cannot breathe','difficulty breathing','severe bleeding'];
+    return keywords.some(k => text.toLowerCase().includes(k));
+}
+
+function showHospitalSuggestion() {
+    if (!chatMessages) return;
+    const card = document.createElement('div');
+    card.className = 'hospital-suggestion-card';
+    card.innerHTML = `
+        <div style="display:flex;align-items:center;gap:1rem;margin-bottom:0.75rem">
+            <i class="fas fa-hospital-alt" style="font-size:1.8rem;color:#ef4444"></i>
+            <div>
+                <strong style="color:#ef4444">Your symptoms may need medical attention</strong>
+                <p style="margin:0.2rem 0 0;font-size:0.9rem;color:#6b7280">Would you like to find hospitals near you?</p>
+            </div>
+        </div>
+        <div style="display:flex;gap:0.5rem;flex-wrap:wrap">
+            <button onclick="useMyLocationForHospitals()" class="primary-button" style="padding:0.5rem 1rem;font-size:0.9rem">
+                <i class="fas fa-map-marker-alt"></i> Find Nearby Hospitals
+            </button>
+            <button onclick="this.closest('.hospital-suggestion-card').remove()" style="padding:0.5rem 1rem;font-size:0.9rem;background:transparent;border:1px solid #d1d5db;border-radius:8px;cursor:pointer">
+                Dismiss
+            </button>
+        </div>`;
+    chatMessages.appendChild(card);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+}
+
+// ─── CONTEXTUAL REPORT UPLOAD (in-chat) ──────────────────────────────────────
+
+// Keywords that indicate the AI has recommended tests
+const TEST_KEYWORDS = [
+    'cbc', 'complete blood count', 'blood test', 'blood work', 'rt-pcr', 'x-ray',
+    'chest x-ray', 'mri', 'ct scan', 'ultrasound', 'urine test', 'urine routine',
+    'culture', 'lab test', 'investigation', 'ns1 antigen', 'dengue test', 'malaria test',
+    'widal test', 'typhoid test', 'stool test', 'ecg', 'echo', 'thyroid', 'tsh',
+    'lipid profile', 'hba1c', 'blood sugar', 'fasting glucose', 'creatinine',
+    'liver function', 'lft', 'kft', 'kidney function', 'sputum test', 'biopsy',
+    'recommend getting', 'suggest getting', 'recommend a', 'suggest a',
+    'get tested', 'run some tests', 'order a', 'obtain a', 'recommended tests'
 ];
 
-function displayHospitals(hospitals, location) {
-    hospitalResults.innerHTML = '';
-    
-    hospitals.forEach(hospital => {
-        const hospitalCard = document.createElement('div');
-        hospitalCard.className = 'hospital-card';
-        hospitalCard.innerHTML = `
-            <h4><i class="fas fa-hospital"></i> ${hospital.name}</h4>
-            <p style="color: #6b7280; margin-bottom: 0.5rem;">${hospital.type}</p>
-            <div class="hospital-info">
-                <div class="hospital-info-item">
-                    <i class="fas fa-map-marker-alt"></i>
-                    <span>${hospital.address}</span>
-                </div>
-                <div class="hospital-info-item">
-                    <i class="fas fa-phone"></i>
-                    <span>${hospital.phone}</span>
-                </div>
-                <div class="hospital-info-item">
-                    <i class="fas fa-route"></i>
-                    <span>${hospital.distance} away</span>
-                </div>
-                <div class="hospital-info-item">
-                    <i class="fas fa-star"></i>
-                    <span>${hospital.rating} / 5.0</span>
-                </div>
-            </div>
-            <button onclick="getDirections('${hospital.name}')" style="margin-top: 1rem; width: 100%;" class="primary-button">
-                <i class="fas fa-directions"></i> Get Directions
-            </button>
-        `;
-        hospitalResults.appendChild(hospitalCard);
-    });
-    
-    // Update map placeholder
-    map.innerHTML = `
-        <div style="text-align: center; color: var(--text-color);">
-            <i class="fas fa-map-marked-alt" style="font-size: 4rem; color: var(--primary-color); margin-bottom: 1rem;"></i>
-            <h3>Map View</h3>
-            <p>Showing ${hospitals.length} hospitals near ${location || 'your location'}</p>
-            <p style="font-size: 0.9rem; color: #6b7280; margin-top: 1rem;">
-                Integration with Google Maps API or similar service would display an interactive map here
-            </p>
+let testUploadShown = false; // Only show upload card once per recommendation
+
+function detectsTestRecommendation(text) {
+    const lower = text.toLowerCase();
+    return TEST_KEYWORDS.some(k => lower.includes(k));
+}
+
+function extractConversationText() {
+    if (!chatMessages) return '';
+    const msgs = chatMessages.querySelectorAll('.message');
+    return Array.from(msgs).map(msg => {
+        const isUser = msg.classList.contains('user-message');
+        const content = msg.querySelector('.message-content')?.innerText?.trim() || '';
+        if (!content) return null;
+        return `${isUser ? 'Patient' : 'AI Doctor'}: ${content}`;
+    }).filter(Boolean).join('\n\n');
+}
+
+function showTestUploadCard() {
+    if (testUploadShown || !chatMessages) return;
+    testUploadShown = true;
+
+    const card = document.createElement('div');
+    card.className = 'test-upload-card';
+    card.id = 'testUploadCard';
+    card.innerHTML = `
+        <div class="test-upload-icon"><i class="fas fa-flask"></i></div>
+        <div class="test-upload-body">
+            <strong>Got your test results?</strong>
+            <p>Upload your lab report and I'll analyze it together with everything we discussed to give you a complete assessment.</p>
         </div>
-    `;
+        <label class="test-upload-label">
+            <i class="fas fa-upload"></i> Upload Report (PDF)
+            <input type="file" accept=".pdf" style="display:none" id="chatReportInput">
+        </label>`;
+    chatMessages.appendChild(card);
+    chatMessages.scrollTop = chatMessages.scrollHeight;
+
+    document.getElementById('chatReportInput')?.addEventListener('change', async (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        await handleChatReportUpload(file, card);
+    });
 }
 
-function getDirections(hospitalName) {
-    alert(`Opening directions to ${hospitalName}...\n\nIn a production environment, this would integrate with Google Maps or a similar navigation service.`);
+async function handleChatReportUpload(file, card) {
+    // Replace card with loading state
+    card.innerHTML = `
+        <div class="test-upload-icon"><i class="fas fa-spinner fa-spin"></i></div>
+        <div class="test-upload-body">
+            <strong>Analyzing "${escapeHtml(file.name)}"</strong>
+            <p>Reading your report and correlating with our conversation...</p>
+        </div>`;
+
+    const conversationContext = extractConversationText();
+    const formData = new FormData();
+    formData.append('report', file);
+    formData.append('language', selectedLanguage);
+    formData.append('conversationContext', conversationContext);
+
+    try {
+        const resp = await fetch(`${API_BASE_URL}/reports/analyze-with-context`, {
+            method: 'POST',
+            body: formData
+        });
+        const data = await resp.json();
+        if (!data.success) throw new Error(data.message || 'Analysis failed');
+
+        // Remove the upload card
+        card.remove();
+
+        // Show user message (file uploaded)
+        addMessage(`📄 Uploaded report: ${file.name}`, true);
+
+        // Show combined analysis as streaming-style bot message
+        const bubble = document.createElement('div');
+        bubble.className = 'message bot-message';
+        bubble.innerHTML = `
+            <div class="message-avatar"><i class="fas fa-microscope"></i></div>
+            <div class="message-content" id="report-context-result"></div>`;
+        chatMessages.appendChild(bubble);
+        chatMessages.scrollTop = chatMessages.scrollHeight;
+
+        document.getElementById('report-context-result').innerHTML =
+            formatAIText(data.data.combinedAnalysis);
+
+    } catch (err) {
+        card.innerHTML = `
+            <div class="test-upload-icon"><i class="fas fa-exclamation-circle" style="color:#ef4444"></i></div>
+            <div class="test-upload-body">
+                <strong>Upload failed</strong>
+                <p>${escapeHtml(err.message)}</p>
+            </div>
+            <label class="test-upload-label">
+                <i class="fas fa-redo"></i> Try Again
+                <input type="file" accept=".pdf" style="display:none" onchange="handleChatReportUpload(this.files[0], this.closest('.test-upload-card'))">
+            </label>`;
+        testUploadShown = false; // Allow retry
+    }
 }
 
-currentLocationBtn.addEventListener('click', () => {
-    if (navigator.geolocation) {
-        loadingOverlay.style.display = 'flex';
-        loadingOverlay.querySelector('p').textContent = 'Getting your location...';
-        
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                const { latitude, longitude } = position.coords;
-                locationInput.value = `Current Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
-                
-                setTimeout(() => {
-                    displayHospitals(sampleHospitals, 'your current location');
-                    loadingOverlay.style.display = 'none';
-                    loadingOverlay.querySelector('p').textContent = 'Analyzing symptoms...';
-                }, 1000);
-            },
-            (error) => {
-                loadingOverlay.style.display = 'none';
-                loadingOverlay.querySelector('p').textContent = 'Analyzing symptoms...';
-                alert('Unable to get your location. Please enter your location manually.');
-            }
-        );
-    } else {
-        alert('Geolocation is not supported by your browser. Please enter your location manually.');
-    }
-});
+// ─── REPORT ANALYZER ──────────────────────────────────────────────────────────
+function initReportAnalyzer() {
+    const dropZone = document.getElementById('reportDropZone');
+    const fileInput = document.getElementById('reportFileInput');
+    const fileNameEl = document.getElementById('reportFileName');
+    const analyzeBtn = document.getElementById('analyzeReportBtn');
+    const resultEl = document.getElementById('reportAnalysisResult');
+    const loaderEl = document.getElementById('reportLoader');
+    if (!dropZone) return;
 
-searchHospitalsBtn.addEventListener('click', () => {
-    const location = locationInput.value.trim();
-    
-    if (!location) {
-        alert('Please enter a location or use your current location.');
-        return;
-    }
-    
-    loadingOverlay.style.display = 'flex';
-    loadingOverlay.querySelector('p').textContent = 'Searching for hospitals...';
-    
-    setTimeout(() => {
-        displayHospitals(sampleHospitals, location);
-        loadingOverlay.style.display = 'none';
-        loadingOverlay.querySelector('p').textContent = 'Analyzing symptoms...';
-        
-        // Scroll to results
-        hospitalResults.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    }, 1500);
-});
+    let selectedFile = null;
 
-// Contact Form Handler
-const contactForm = document.getElementById('contactForm');
-
-contactForm.addEventListener('submit', (e) => {
-    e.preventDefault();
-    
-    loadingOverlay.style.display = 'flex';
-    loadingOverlay.querySelector('p').textContent = 'Sending message...';
-    
-    setTimeout(() => {
-        loadingOverlay.style.display = 'none';
-        loadingOverlay.querySelector('p').textContent = 'Analyzing symptoms...';
-        alert('Thank you for your message! We will get back to you soon.');
-        contactForm.reset();
-    }, 1500);
-});
-
-// Smooth scroll for navigation links
-document.querySelectorAll('a[href^="#"]').forEach(anchor => {
-    anchor.addEventListener('click', function (e) {
+    dropZone.addEventListener('dragover', e => {
         e.preventDefault();
-        const target = document.querySelector(this.getAttribute('href'));
-        if (target) {
-            target.scrollIntoView({
-                behavior: 'smooth',
-                block: 'start'
+        dropZone.classList.add('drag-over');
+    });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+    dropZone.addEventListener('drop', e => {
+        e.preventDefault();
+        dropZone.classList.remove('drag-over');
+        const file = e.dataTransfer.files[0];
+        if (file?.type === 'application/pdf') selectFile(file);
+        else alert('Please upload a PDF file.');
+    });
+
+    fileInput?.addEventListener('change', () => {
+        if (fileInput.files[0]) selectFile(fileInput.files[0]);
+    });
+
+    function selectFile(file) {
+        selectedFile = file;
+        if (fileNameEl) {
+            fileNameEl.style.display = 'flex';
+            fileNameEl.innerHTML = `
+                <i class="fas fa-file-pdf" style="color:#ef4444;font-size:1.3rem"></i>
+                <span><strong>${escapeHtml(file.name)}</strong> &nbsp;
+                <span style="color:#6b7280;font-size:0.85rem">${(file.size / 1024).toFixed(0)} KB</span></span>
+                <button onclick="clearReport()" style="background:none;border:none;cursor:pointer;color:#6b7280;margin-left:auto">
+                    <i class="fas fa-times"></i>
+                </button>`;
+        }
+        if (analyzeBtn) analyzeBtn.style.display = 'inline-flex';
+        if (resultEl) resultEl.style.display = 'none';
+    }
+
+    window.clearReport = () => {
+        selectedFile = null;
+        if (fileNameEl) fileNameEl.style.display = 'none';
+        if (analyzeBtn) analyzeBtn.style.display = 'none';
+        if (resultEl) resultEl.style.display = 'none';
+        if (fileInput) fileInput.value = '';
+    };
+
+    analyzeBtn?.addEventListener('click', async () => {
+        if (!selectedFile) return;
+        loaderEl.style.display = 'flex';
+        analyzeBtn.disabled = true;
+        if (resultEl) resultEl.style.display = 'none';
+
+        const formData = new FormData();
+        formData.append('report', selectedFile);
+        formData.append('language', selectedLanguage);
+
+        try {
+            const resp = await fetch(`${API_BASE_URL}/reports/analyze`, {
+                method: 'POST',
+                body: formData
+            });
+            const data = await resp.json();
+            if (!data.success) throw new Error(data.message || 'Analysis failed');
+            renderReportResult(data.data);
+        } catch (err) {
+            alert('Analysis failed: ' + err.message + '\n\nMake sure the backend is running and the PDF is text-based (not a scanned image).');
+        } finally {
+            loaderEl.style.display = 'none';
+            analyzeBtn.disabled = false;
+        }
+    });
+
+    function renderReportResult(reportData) {
+        const analysis = reportData.analysis;
+        const urgencyConfig = {
+            routine: { color: '#10b981', icon: 'check-circle', label: 'ROUTINE' },
+            soon: { color: '#f59e0b', icon: 'exclamation-circle', label: 'FOLLOW UP SOON' },
+            urgent: { color: '#ef4444', icon: 'exclamation-triangle', label: 'URGENT' },
+            emergency: { color: '#7f1d1d', icon: 'ambulance', label: 'EMERGENCY' }
+        };
+        const urg = urgencyConfig[analysis.urgency] || urgencyConfig.routine;
+
+        document.getElementById('reportUrgency').innerHTML = `
+            <div class="urgency-badge urgency-${analysis.urgency}">
+                <i class="fas fa-${urg.icon}"></i> ${urg.label}
+            </div>
+            <p style="color:#6b7280;font-size:0.85rem;margin-top:0.5rem">
+                Report: ${reportData.fileName || 'Uploaded report'} · Type: ${(reportData.reportType || 'general').replace(/_/g, ' ').toUpperCase()}
+            </p>`;
+
+        document.getElementById('reportSummary').innerHTML = `
+            <h4><i class="fas fa-clipboard-list"></i> Summary</h4>
+            <p>${analysis.summary || ''}</p>
+            ${analysis.fullAnalysis ? `
+            <details style="margin-top:1rem">
+                <summary style="cursor:pointer;color:#3b82f6;font-weight:600">Read detailed analysis</summary>
+                <p style="margin-top:0.75rem;line-height:1.7">${analysis.fullAnalysis}</p>
+            </details>` : ''}`;
+
+        const abnEl = document.getElementById('reportAbnormal');
+        if (analysis.abnormalValues?.length > 0) {
+            abnEl.innerHTML = `
+                <h4><i class="fas fa-vials"></i> Lab Values</h4>
+                <div style="overflow-x:auto">
+                <table class="abnormal-table">
+                    <thead><tr>
+                        <th>Parameter</th><th>Your Value</th><th>Normal Range</th>
+                        <th>Status</th><th>Interpretation</th>
+                    </tr></thead>
+                    <tbody>
+                        ${analysis.abnormalValues.map(v => `
+                        <tr>
+                            <td><strong>${escapeHtml(v.parameter || '')}</strong></td>
+                            <td><strong>${escapeHtml(v.value || '')}</strong></td>
+                            <td>${escapeHtml(v.normalRange || '')}</td>
+                            <td><span class="status-badge status-${v.status}">${(v.status || '').toUpperCase()}</span></td>
+                            <td style="font-size:0.9rem">${escapeHtml(v.interpretation || '')}</td>
+                        </tr>`).join('')}
+                    </tbody>
+                </table></div>`;
+        } else {
+            abnEl.innerHTML = '';
+        }
+
+        const recsEl = document.getElementById('reportRecommendations');
+        if (analysis.recommendations?.length > 0) {
+            recsEl.innerHTML = `
+                <h4><i class="fas fa-lightbulb"></i> Recommendations</h4>
+                <ul>${analysis.recommendations.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>
+                <p style="color:#6b7280;font-size:0.85rem;margin-top:1rem">
+                    <i class="fas fa-info-circle"></i> This analysis is for informational purposes. Consult your doctor for medical advice.
+                </p>`;
+        } else {
+            recsEl.innerHTML = '';
+        }
+
+        if (resultEl) {
+            resultEl.style.display = 'block';
+            resultEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+    }
+}
+
+// ─── MEDICINE REMINDERS ───────────────────────────────────────────────────────
+function initReminders() {
+    const addBtn = document.getElementById('addReminderBtn');
+    const listEl = document.getElementById('remindersList');
+    const freqSel = document.getElementById('reminderFrequency');
+    const timesContainer = document.getElementById('timeInputsContainer');
+    if (!addBtn) return;
+
+    let reminders = [];
+    try { reminders = JSON.parse(localStorage.getItem('mediscan_reminders') || '[]'); } catch {}
+
+    function saveReminders() {
+        localStorage.setItem('mediscan_reminders', JSON.stringify(reminders));
+    }
+
+    function renderReminders() {
+        if (!listEl) return;
+        if (reminders.length === 0) {
+            listEl.innerHTML = '<p class="empty-state">No reminders yet. Add one to get started!</p>';
+            return;
+        }
+        listEl.innerHTML = reminders.map((r, i) => `
+            <div class="reminder-item ${r.active ? '' : 'inactive'}">
+                <div class="reminder-info">
+                    <strong>${escapeHtml(r.name)}</strong>
+                    <span class="reminder-dosage">${escapeHtml(r.dosage)}</span>
+                    <div class="reminder-meta">
+                        ${r.frequency.replace(/_/g, ' ')} · ${r.times.join(', ')}
+                        ${r.instructions ? ' · ' + escapeHtml(r.instructions) : ''}
+                    </div>
+                </div>
+                <div class="reminder-actions">
+                    <label class="toggle-switch" title="${r.active ? 'Disable' : 'Enable'}">
+                        <input type="checkbox" ${r.active ? 'checked' : ''} onchange="toggleReminder(${i})">
+                        <span class="toggle-slider"></span>
+                    </label>
+                    <button onclick="deleteReminder(${i})" class="icon-btn danger" title="Delete">
+                        <i class="fas fa-trash"></i>
+                    </button>
+                </div>
+            </div>`).join('');
+    }
+
+    function updateTimeInputs() {
+        const counts = { once_daily:1, twice_daily:2, thrice_daily:3, four_times_daily:4, weekly:1, as_needed:1 };
+        const n = counts[freqSel?.value] || 1;
+        const defaults = ['08:00', '14:00', '20:00', '22:00'];
+        if (timesContainer) {
+            timesContainer.innerHTML = Array.from({ length: n }, (_, i) =>
+                `<input type="time" class="time-input" value="${defaults[i] || '08:00'}">`
+            ).join('');
+        }
+    }
+
+    freqSel?.addEventListener('change', updateTimeInputs);
+
+    addBtn.addEventListener('click', () => {
+        const name = document.getElementById('reminderName')?.value.trim();
+        const dosage = document.getElementById('reminderDosage')?.value.trim();
+        if (!name) { alert('Please enter a medicine name.'); return; }
+
+        const times = Array.from(timesContainer?.querySelectorAll('.time-input') || []).map(i => i.value);
+        reminders.unshift({
+            id: Date.now(),
+            name,
+            dosage: dosage || '1 dose',
+            frequency: freqSel?.value || 'once_daily',
+            times: times.length ? times : ['08:00'],
+            instructions: document.getElementById('reminderInstructions')?.value.trim() || '',
+            active: true,
+            createdAt: new Date().toISOString()
+        });
+        saveReminders();
+        renderReminders();
+        requestNotificationPermission();
+
+        if (document.getElementById('reminderName')) document.getElementById('reminderName').value = '';
+        if (document.getElementById('reminderDosage')) document.getElementById('reminderDosage').value = '';
+        if (document.getElementById('reminderInstructions')) document.getElementById('reminderInstructions').value = '';
+    });
+
+    window.toggleReminder = (i) => {
+        reminders[i].active = !reminders[i].active;
+        saveReminders();
+        renderReminders();
+    };
+
+    window.deleteReminder = (i) => {
+        if (!confirm(`Delete reminder for "${reminders[i].name}"?`)) return;
+        reminders.splice(i, 1);
+        saveReminders();
+        renderReminders();
+    };
+
+    function requestNotificationPermission() {
+        if (!('Notification' in window)) return;
+        if (Notification.permission === 'default') {
+            Notification.requestPermission().then(p => {
+                if (p === 'denied') {
+                    const banner = document.getElementById('notifPermissionBanner');
+                    if (banner) banner.style.display = 'flex';
+                }
             });
         }
-    });
-});
+    }
 
-// Add animation on scroll
-const observerOptions = {
-    threshold: 0.1,
-    rootMargin: '0px 0px -100px 0px'
+    // Check for due reminders every minute
+    setInterval(() => {
+        if (Notification.permission !== 'granted') return;
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        const currentTime = `${hh}:${mm}`;
+        reminders.filter(r => r.active).forEach(r => {
+            if (r.times.includes(currentTime)) {
+                new Notification(`💊 ${r.name}`, {
+                    body: `${r.dosage}${r.instructions ? ' · ' + r.instructions : ''}`,
+                    icon: '/favicon.ico',
+                    tag: `reminder-${r.id}-${currentTime}`
+                });
+            }
+        });
+    }, 60000);
+
+    renderReminders();
+}
+
+// ─── HOSPITAL FINDER (Overpass API — no key needed) ───────────────────────────
+function calcDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371;
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = Math.sin(dLat / 2) ** 2 +
+              Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+async function findHospitalsOverpass(lat, lng, radius = 5000) {
+    const query = `[out:json][timeout:20];
+(
+  node["amenity"="hospital"](around:${radius},${lat},${lng});
+  way["amenity"="hospital"](around:${radius},${lat},${lng});
+  node["amenity"="clinic"](around:${radius},${lat},${lng});
+  node["healthcare"="hospital"](around:${radius},${lat},${lng});
+  node["healthcare"="clinic"](around:${radius},${lat},${lng});
+);
+out center 20;`;
+
+    const resp = await fetch('https://overpass-api.de/api/interpreter', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: 'data=' + encodeURIComponent(query)
+    });
+    if (!resp.ok) throw new Error('Overpass API error');
+    const data = await resp.json();
+
+    return data.elements
+        .map(el => {
+            const eLat = el.lat ?? el.center?.lat;
+            const eLng = el.lon ?? el.center?.lon;
+            const addr = [
+                el.tags?.['addr:housenumber'],
+                el.tags?.['addr:street'],
+                el.tags?.['addr:suburb'] || el.tags?.['addr:city']
+            ].filter(Boolean).join(' ');
+            return {
+                name: el.tags?.name,
+                type: el.tags?.amenity === 'hospital' ? 'Hospital' : 'Clinic / Healthcare Centre',
+                address: addr || 'See map for exact location',
+                phone: el.tags?.phone || el.tags?.['contact:phone'] || '',
+                website: el.tags?.website || '',
+                latitude: eLat,
+                longitude: eLng,
+                distance: eLat != null && eLng != null ? calcDistance(lat, lng, eLat, eLng) : 999
+            };
+        })
+        .filter(h => h.latitude != null && h.longitude != null && h.name)
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, 15);
+}
+
+async function geocodeAddress(address) {
+    const resp = await fetch(
+        `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(address)}&format=json&limit=1&countrycodes=in`,
+        { headers: { 'User-Agent': 'MediScan/1.0 (health-assistant)' } }
+    );
+    const data = await resp.json();
+    if (data.length > 0) {
+        return { lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon) };
+    }
+    return null;
+}
+
+async function loadHospitals(lat, lng) {
+    const resultsEl = document.getElementById('hospitalResults');
+    const mapEl = document.getElementById('map');
+    if (!resultsEl) return;
+
+    resultsEl.innerHTML = `
+        <div style="text-align:center;padding:2rem;color:#6b7280">
+            <i class="fas fa-spinner fa-spin fa-2x"></i>
+            <p style="margin-top:0.5rem">Finding nearby hospitals and clinics...</p>
+        </div>`;
+    if (mapEl) mapEl.style.display = 'block';
+
+    try {
+        const hospitals = await findHospitalsOverpass(lat, lng);
+        renderHospitalMap(lat, lng, hospitals);
+        renderHospitalCards(hospitals, resultsEl);
+    } catch (err) {
+        resultsEl.innerHTML = `<p style="color:#ef4444;text-align:center;padding:2rem">
+            <i class="fas fa-exclamation-triangle"></i> Could not load hospital data. Please try again in a moment.</p>`;
+    }
+}
+
+function renderHospitalMap(userLat, userLng, hospitals) {
+    const mapEl = document.getElementById('map');
+    if (!mapEl || !window.L) return;
+
+    mapEl.innerHTML = '<div id="leaflet-map" style="width:100%;height:420px;border-radius:12px;"></div>';
+    if (hospitalMap) { hospitalMap.remove(); hospitalMap = null; }
+
+    hospitalMap = L.map('leaflet-map').setView([userLat, userLng], 13);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    }).addTo(hospitalMap);
+
+    // User location marker
+    L.marker([userLat, userLng], {
+        icon: L.divIcon({
+            className: '',
+            html: '<div style="width:16px;height:16px;background:#3b82f6;border-radius:50%;border:3px solid white;box-shadow:0 0 8px rgba(59,130,246,0.6)"></div>',
+            iconSize: [16, 16],
+            iconAnchor: [8, 8]
+        })
+    }).addTo(hospitalMap).bindPopup('<b>📍 Your Location</b>').openPopup();
+
+    // Hospital markers
+    hospitals.forEach((h, idx) => {
+        L.marker([h.latitude, h.longitude], {
+            icon: L.divIcon({
+                className: '',
+                html: `<div style="background:#ef4444;color:white;border-radius:50%;width:28px;height:28px;display:flex;align-items:center;justify-content:center;font-weight:bold;font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,0.3);border:2px solid white">${idx + 1}</div>`,
+                iconSize: [28, 28],
+                iconAnchor: [14, 14]
+            })
+        }).addTo(hospitalMap).bindPopup(`
+            <div style="min-width:200px">
+                <b style="color:#1f2937">${escapeHtml(h.name)}</b><br>
+                <span style="color:#6b7280;font-size:12px">${h.type}</span><br>
+                <span style="font-size:12px">${escapeHtml(h.address)}</span><br>
+                ${h.phone ? `<span style="font-size:12px">📞 ${escapeHtml(h.phone)}</span><br>` : ''}
+                <span style="font-size:12px">📍 ${h.distance.toFixed(1)} km away</span><br>
+                <a href="https://www.google.com/maps/dir/?api=1&destination=${h.latitude},${h.longitude}"
+                   target="_blank" style="color:#3b82f6;font-size:12px;margin-top:4px;display:inline-block">
+                   Get Directions →
+                </a>
+            </div>`);
+    });
+
+    if (hospitals.length > 0) {
+        const bounds = [[userLat, userLng], ...hospitals.map(h => [h.latitude, h.longitude])];
+        hospitalMap.fitBounds(bounds, { padding: [30, 30] });
+    }
+}
+
+function renderHospitalCards(hospitals, resultsEl) {
+    if (hospitals.length === 0) {
+        resultsEl.innerHTML = `
+            <div style="text-align:center;padding:2rem;color:#6b7280">
+                <i class="fas fa-hospital" style="font-size:2rem;margin-bottom:0.5rem;display:block"></i>
+                No hospitals or clinics found in this area. Try a broader search or different location.
+            </div>`;
+        return;
+    }
+    resultsEl.innerHTML = hospitals.map((h, i) => `
+        <div class="hospital-card">
+            <h4>
+                <span style="background:#ef4444;color:white;border-radius:50%;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;margin-right:0.5rem">${i + 1}</span>
+                ${escapeHtml(h.name)}
+            </h4>
+            <p style="color:#6b7280;margin:0.25rem 0;font-size:0.9rem">${h.type}</p>
+            <div class="hospital-info">
+                <div class="hospital-info-item"><i class="fas fa-map-marker-alt"></i><span>${escapeHtml(h.address)}</span></div>
+                ${h.phone ? `<div class="hospital-info-item"><i class="fas fa-phone"></i><span>${escapeHtml(h.phone)}</span></div>` : ''}
+                <div class="hospital-info-item"><i class="fas fa-route"></i><span>${h.distance.toFixed(1)} km away</span></div>
+            </div>
+            <a href="https://www.google.com/maps/dir/?api=1&destination=${h.latitude},${h.longitude}"
+               target="_blank" class="primary-button" style="margin-top:0.75rem;display:inline-flex;align-items:center;gap:0.4rem;text-decoration:none">
+                <i class="fas fa-directions"></i> Get Directions
+            </a>
+        </div>`).join('');
+}
+
+function initHospitalFinder() {
+    const currentLocBtn = document.getElementById('currentLocationBtn');
+    const searchBtn = document.getElementById('searchHospitalsBtn');
+    const locationInput = document.getElementById('locationInput');
+    if (!currentLocBtn) return;
+
+    currentLocBtn.addEventListener('click', () => {
+        if (!navigator.geolocation) { alert('Geolocation not supported by your browser.'); return; }
+        currentLocBtn.disabled = true;
+        currentLocBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Locating...';
+        navigator.geolocation.getCurrentPosition(
+            async ({ coords }) => {
+                await loadHospitals(coords.latitude, coords.longitude);
+                currentLocBtn.disabled = false;
+                currentLocBtn.innerHTML = '<i class="fas fa-location-crosshairs"></i> Use My Location';
+            },
+            () => {
+                alert('Could not get your location. Please enter it manually.');
+                currentLocBtn.disabled = false;
+                currentLocBtn.innerHTML = '<i class="fas fa-location-crosshairs"></i> Use My Location';
+            }
+        );
+    });
+
+    searchBtn?.addEventListener('click', async () => {
+        const addr = locationInput?.value.trim();
+        if (!addr) { alert('Please enter a location.'); return; }
+        searchBtn.disabled = true;
+        searchBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Searching...';
+        const coords = await geocodeAddress(addr).catch(() => null);
+        if (!coords) {
+            alert('Location not found. Try a more specific address (e.g. "Jubilee Hills, Hyderabad").');
+        } else {
+            await loadHospitals(coords.lat, coords.lng);
+        }
+        searchBtn.disabled = false;
+        searchBtn.innerHTML = '<i class="fas fa-search"></i> Search';
+    });
+}
+
+// Called from hospital suggestion card in chat
+window.useMyLocationForHospitals = function () {
+    document.getElementById('hospitals')?.scrollIntoView({ behavior: 'smooth' });
+    setTimeout(() => document.getElementById('currentLocationBtn')?.click(), 600);
 };
 
-const observer = new IntersectionObserver((entries) => {
-    entries.forEach(entry => {
-        if (entry.isIntersecting) {
-            entry.target.style.opacity = '1';
-            entry.target.style.transform = 'translateY(0)';
+// ─── DARK MODE ────────────────────────────────────────────────────────────────
+function initDarkMode() {
+    const toggle = document.getElementById('darkModeToggle');
+    if (!toggle) return;
+    if (localStorage.getItem('theme') === 'dark') {
+        document.documentElement.setAttribute('data-theme', 'dark');
+        toggle.innerHTML = '<i class="fas fa-sun"></i>';
+    }
+    toggle.addEventListener('click', () => {
+        const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+        document.documentElement.setAttribute('data-theme', isDark ? 'light' : 'dark');
+        localStorage.setItem('theme', isDark ? 'light' : 'dark');
+        toggle.innerHTML = isDark ? '<i class="fas fa-moon"></i>' : '<i class="fas fa-sun"></i>';
+    });
+}
+
+// ─── SCROLL ANIMATIONS ────────────────────────────────────────────────────────
+const sectionObserver = new IntersectionObserver((entries) => {
+    entries.forEach(e => {
+        if (e.isIntersecting) {
+            e.target.style.opacity = '1';
+            e.target.style.transform = 'translateY(0)';
         }
     });
-}, observerOptions);
+}, { threshold: 0.05, rootMargin: '0px 0px -40px 0px' });
 
-// Observe all sections
-document.querySelectorAll('section').forEach(section => {
-    section.style.opacity = '0';
-    section.style.transform = 'translateY(20px)';
-    section.style.transition = 'opacity 0.6s ease-out, transform 0.6s ease-out';
-    observer.observe(section);
+document.querySelectorAll('section').forEach(s => {
+    s.style.cssText += 'opacity:0;transform:translateY(20px);transition:opacity 0.6s ease-out,transform 0.6s ease-out';
+    sectionObserver.observe(s);
 });
 
-// Show/hide floating chat button on scroll
-let lastScroll = 0;
-window.addEventListener('scroll', () => {
-    const currentScroll = window.pageYOffset;
-    
-    if (currentScroll > 300) {
-        floatingChatBtn.style.display = 'block';
-    } else {
-        floatingChatBtn.style.display = 'none';
-    }
-    
-    lastScroll = currentScroll;
-});
-
-// Initialize
+// ─── INIT ─────────────────────────────────────────────────────────────────────
 document.addEventListener('DOMContentLoaded', () => {
-    console.log('MediScan initialized successfully!');
-    
-    // Setup back to selection button after DOM is ready
-    const backToSelection = document.getElementById('backToSelection');
-    if (backToSelection) {
-        backToSelection.addEventListener('click', function(e) {
-            e.preventDefault();
-            e.stopPropagation();
-            
-            console.log('Back to selection button clicked');
-            
-            const chatSection = document.getElementById('chat-section');
-            const doctorSection = document.getElementById('symptom-checker');
-            
-            console.log('Chat section:', chatSection);
-            console.log('Doctor section:', doctorSection);
-            
-            if (chatSection) {
-                chatSection.style.display = 'none';
-                console.log('Chat section hidden');
-            }
-            if (doctorSection) {
-                doctorSection.style.display = 'block';
-                console.log('Doctor section shown');
-                setTimeout(function() {
-                    doctorSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                    console.log('Scrolled to doctor section');
-                }, 100);
-            }
-            
-            // Reset chat state
-            selectedDoctorType = null;
-            currentSessionId = null;
-            personalWizardActive = false;
-            personalWizardStep = 0;
-            personalProfileDraft = {};
-            
-            console.log('Chat state reset - navigated back to doctor selection');
+    initTermsModal();
+    initAuth();
+    initLanguageSelector();
+    initReportAnalyzer();
+    initReminders();
+    initHospitalFinder();
+    initDarkMode();
+
+    // Mobile nav
+    document.querySelector('.hamburger')?.addEventListener('click', () => {
+        document.querySelector('.nav-menu')?.classList.toggle('active');
+    });
+    document.querySelectorAll('.nav-link').forEach(l =>
+        l.addEventListener('click', () => document.querySelector('.nav-menu')?.classList.remove('active'))
+    );
+
+    // Smooth scroll for anchor links
+    document.querySelectorAll('a[href^="#"]').forEach(a => {
+        a.addEventListener('click', e => {
+            const target = document.querySelector(a.getAttribute('href'));
+            if (target) { e.preventDefault(); target.scrollIntoView({ behavior: 'smooth' }); }
         });
-        console.log('Back to selection button initialized successfully');
-    } else {
-        console.error('Back to selection button NOT FOUND in DOM');
-    }
+    });
+
+    // Contact form
+    document.getElementById('contactForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        alert('Thank you for your message! We will get back to you soon.');
+        e.target.reset();
+    });
+
+    // Floating chat button visibility
+    window.addEventListener('scroll', () => {
+        const btn = document.getElementById('floatingChatBtn');
+        if (btn) btn.style.display = window.scrollY > 500 ? 'block' : 'none';
+    });
+
+    document.getElementById('floatingChatBtn')?.addEventListener('click', () => {
+        document.getElementById('symptom-checker')?.scrollIntoView({ behavior: 'smooth' });
+    });
+
+    console.log('✅ MediScan v4.0 initialized');
 });

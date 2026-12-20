@@ -32,6 +32,7 @@ const ratingValidation = [
 ];
 
 // Public routes (with optional auth)
+router.post('/stream', optionalAuth, chatController.streamMessage); // SSE streaming endpoint
 router.post('/message', optionalAuth, messageValidation, chatController.sendMessage);
 router.post('/analyze', analyzeValidation, chatController.analyzeSymptoms);
 router.get('/conversation/:sessionId', optionalAuth, chatController.getConversation);

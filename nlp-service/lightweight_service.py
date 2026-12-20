@@ -1,12 +1,25 @@
+#!/usr/bin/env python3.12
 """
 Lightweight Medical NLP Service
-Uses rule-based medical NLP without heavy ML dependencies
+Uses rule-based medical NLP + LangChain RAG over Indian medical knowledge base.
 """
 
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 import re
 import logging
+import sys
+import os
+
+# RAG retriever (lazy-loaded so service starts even if Qdrant is temporarily unavailable)
+_rag_available = False
+try:
+    sys.path.insert(0, os.path.dirname(__file__))
+    from rag.retriever import retrieve_as_context
+    _rag_available = True
+    logging.getLogger(__name__).info("RAG retriever loaded successfully")
+except Exception as _rag_err:
+    logging.getLogger(__name__).warning(f"RAG retriever not available: {_rag_err}")
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -243,7 +256,30 @@ def generate_response(symptoms, predictions):
 
 @app.route('/health', methods=['GET'])
 def health_check():
-    return jsonify({"status": "healthy", "service": "Medical NLP Service (Lightweight)"})
+    return jsonify({
+        "status": "healthy",
+        "service": "Medical NLP Service (Lightweight)",
+        "rag_enabled": _rag_available
+    })
+
+
+@app.route('/retrieve', methods=['POST'])
+def retrieve_context():
+    """RAG endpoint — returns relevant medical context from Qdrant for a given query."""
+    try:
+        data = request.get_json()
+        if not data or 'query' not in data:
+            return jsonify({"error": "query field required"}), 400
+
+        if not _rag_available:
+            return jsonify({"success": False, "context": "", "error": "RAG not available"}), 503
+
+        k = int(data.get('k', 3))
+        context = retrieve_as_context(data['query'], k=k)
+        return jsonify({"success": True, "context": context, "rag_used": True})
+    except Exception as e:
+        logger.error(f"RAG retrieve error: {e}")
+        return jsonify({"success": False, "context": "", "error": str(e)}), 500
 
 
 @app.route('/analyze', methods=['POST'])
@@ -476,4 +512,4 @@ def extract():
 
 if __name__ == '__main__':
     logger.info("Starting Lightweight Medical NLP Service...")
-    app.run(host='0.0.0.0', port=5001, debug=True)
+    app.run(host='0.0.0.0', port=5001, debug=False)

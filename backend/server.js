@@ -4,6 +4,16 @@ const mongoose = require('mongoose');
 const cors = require('cors');
 const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
+const mongoSanitize = require('express-mongo-sanitize');
+
+// Fail fast if required environment variables are missing
+const REQUIRED_ENV = ['MONGODB_URI', 'JWT_SECRET', 'OPENROUTER_API_KEY'];
+const missingEnv = REQUIRED_ENV.filter(key => !process.env[key]);
+if (missingEnv.length > 0) {
+  console.error(`❌ Missing required environment variables: ${missingEnv.join(', ')}`);
+  console.error('❌ Please check your .env file and try again.');
+  process.exit(1);
+}
 
 // Import routes
 const authRoutes = require('./routes/authRoutes');
@@ -13,9 +23,12 @@ const analyticsRoutes = require('./routes/analyticsRoutes');
 const profileRoutes = require('./routes/profileRoutes');
 const configRoutes = require('./routes/configRoutes');
 const userRoutes = require('./routes/userRoutes');
+const reportRoutes = require('./routes/reportRoutes');
+const reminderRoutes = require('./routes/reminderRoutes');
 
 // Import middleware
 const { errorHandler } = require('./middleware/errorMiddleware');
+const { initializeFirebase } = require('./config/firebase');
 
 // Initialize Express app
 const app = express();
@@ -36,8 +49,11 @@ app.use(cors({
 }));
 
 // Body parser
-app.use(express.json({ limit: '10mb' }));
-app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(express.json({ limit: '100kb' }));
+app.use(express.urlencoded({ extended: true, limit: '100kb' }));
+
+// Sanitize request data against NoSQL injection (strips $ and . from keys)
+app.use(mongoSanitize());
 
 // Rate limiting
 const limiter = rateLimit({
@@ -122,6 +138,8 @@ app.use('/api/analytics', analyticsRoutes);
 app.use('/api/profile', profileRoutes);
 app.use('/api/config', configRoutes);
 app.use('/api/user', userRoutes);
+app.use('/api/reports', reportRoutes);
+app.use('/api/reminders', reminderRoutes);
 
 // 404 handler
 app.use((req, res) => {
@@ -147,6 +165,9 @@ const startServer = async () => {
     // Wait for MongoDB connection
     await connectDB();
     
+    // Initialize Firebase Admin (non-fatal if not configured)
+    initializeFirebase();
+
     // Start Express server
     const server = app.listen(PORT, () => {
       console.log(`
@@ -186,7 +207,7 @@ const startServer = async () => {
       console.log('👋 SIGTERM received, shutting down gracefully');
       server.close(() => {
         console.log('✅ Process terminated');
-        mongoose.connection.close(false, () => {
+        mongoose.connection.close().then(() => {
           console.log('✅ MongoDB connection closed');
           process.exit(0);
         });

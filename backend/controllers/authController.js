@@ -1,11 +1,12 @@
 const User = require('../models/User');
 const jwt = require('jsonwebtoken');
 const Analytics = require('../models/Analytics');
+const { verifyFirebaseToken } = require('../config/firebase');
 
 // Generate JWT Token
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET, {
-    expiresIn: '30d'
+    expiresIn: process.env.JWT_EXPIRES_IN || '7d'
   });
 };
 
@@ -215,6 +216,77 @@ exports.deleteAccount = async (req, res, next) => {
     res.json({
       success: true,
       message: 'Account deactivated successfully'
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// @desc    Login or register via Firebase token (Google Sign-in / Email link)
+// @route   POST /api/auth/firebase
+// @access  Public
+exports.firebaseAuth = async (req, res, next) => {
+  try {
+    const { idToken } = req.body;
+
+    if (!idToken) {
+      return res.status(400).json({ success: false, message: 'Firebase ID token is required' });
+    }
+
+    // Verify the token with Firebase Admin SDK
+    let decoded;
+    try {
+      decoded = await verifyFirebaseToken(idToken);
+    } catch (err) {
+      return res.status(401).json({ success: false, message: 'Invalid or expired Firebase token' });
+    }
+
+    const { uid, email, name, picture } = decoded;
+
+    if (!email) {
+      return res.status(400).json({ success: false, message: 'Email not found in Firebase token' });
+    }
+
+    // Find existing user or create a new one
+    let user = await User.findOne({ $or: [{ firebaseUid: uid }, { email }] });
+
+    if (!user) {
+      user = await User.create({
+        name: name || email.split('@')[0],
+        email,
+        firebaseUid: uid,
+        authProvider: 'google',
+        photoURL: picture || null,
+        isActive: true
+      });
+      await Analytics.incrementMetric('totalPatients');
+      await Analytics.incrementMetric('newPatients');
+    } else {
+      // Sync Firebase UID if user registered via email/password before using Google
+      if (!user.firebaseUid) {
+        user.firebaseUid = uid;
+        user.authProvider = 'google';
+      }
+      if (picture && !user.photoURL) user.photoURL = picture;
+      user.lastLogin = new Date();
+      await user.save();
+    }
+
+    if (!user.isActive) {
+      return res.status(401).json({ success: false, message: 'Your account has been deactivated. Please contact support.' });
+    }
+
+    res.json({
+      success: true,
+      message: 'Login successful',
+      data: {
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        role: user.role,
+        photoURL: user.photoURL
+      },
+      token: generateToken(user._id)
     });
   } catch (error) {
     next(error);

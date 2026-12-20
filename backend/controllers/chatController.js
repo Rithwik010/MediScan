@@ -26,11 +26,19 @@ exports.sendMessage = async (req, res, next) => {
     // Find or create conversation
     if (sessionId) {
       conversation = await Conversation.findOne({ sessionId });
-      
+
       if (!conversation) {
         return res.status(404).json({
           success: false,
           message: 'Conversation not found'
+        });
+      }
+
+      // Enforce ownership: authenticated users may only append to their own conversations
+      if (req.user && conversation.userId && conversation.userId.toString() !== req.user._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Unauthorized access to this conversation'
         });
       }
     } else {
@@ -268,6 +276,112 @@ exports.rateConversation = async (req, res, next) => {
     });
   } catch (error) {
     next(error);
+  }
+};
+
+// @desc    Stream AI response via Server-Sent Events
+// @route   POST /api/chat/stream
+// @access  Public (with optional auth)
+exports.streamMessage = async (req, res, next) => {
+  // SSE headers
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+
+  const send = (data) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+
+  try {
+    const { message, sessionId, doctorType, language = 'en' } = req.body;
+
+    if (!message) {
+      send({ error: 'Message is required' });
+      return res.end();
+    }
+
+    let conversation;
+    const newSessionId = sessionId || uuidv4();
+
+    if (sessionId) {
+      conversation = await Conversation.findOne({ sessionId });
+      if (!conversation) {
+        send({ error: 'Conversation not found' });
+        return res.end();
+      }
+      if (req.user && conversation.userId && conversation.userId.toString() !== req.user._id.toString()) {
+        send({ error: 'Unauthorized' });
+        return res.end();
+      }
+    } else {
+      conversation = new Conversation({
+        userId: req.user?._id || null,
+        sessionId: newSessionId,
+        doctorType: ['personal', 'general'].includes(doctorType) ? doctorType : 'general',
+        messages: []
+      });
+    }
+
+    conversation.messages.push({ text: message, sender: 'user', timestamp: new Date() });
+
+    // Resolve patient profile
+    let patientProfile = null;
+    if (conversation.doctorType === 'personal') {
+      if (req.user) {
+        const profile = await PatientProfile.findOne({ userId: req.user._id });
+        if (profile?.isComplete) {
+          patientProfile = {
+            age: profile.age, gender: profile.gender, bmi: profile.bmi,
+            bmiCategory: profile.getBMICategory(),
+            chronicConditions: profile.chronicConditions.map(c => c.condition),
+            smokingIntensity: profile.smokingIntensity, alcoholIntake: profile.alcoholIntake,
+            physicalActivity: profile.physicalActivity, riskFactors: profile.getRiskFactors()
+          };
+        }
+      }
+      if (!patientProfile && req.body.profile) {
+        const p = req.body.profile;
+        patientProfile = {
+          age: p.age, gender: p.gender, chiefComplaint: p.chiefComplaint,
+          symptomDuration: p.symptomDuration, symptomSeverity: p.symptomSeverity,
+          additionalSymptoms: p.additionalSymptoms, previousTreatment: p.previousTreatment,
+          chronicConditions: Array.isArray(p.chronicConditions) ? p.chronicConditions : [],
+          allergies: Array.isArray(p.allergies) ? p.allergies : [],
+          currentMedications: Array.isArray(p.currentMedications) ? p.currentMedications : [],
+          bmi: p.bmi, bmiCategory: p.bmiCategory, smokingIntensity: p.smokingIntensity,
+          alcoholIntake: p.alcoholIntake, physicalActivity: p.physicalActivity || { level: 'unknown' }
+        };
+      }
+    }
+
+    // Stream tokens to client
+    let fullText = '';
+    try {
+      const tokenStream = aiService.streamAIResponse(
+        message, conversation.messages, conversation.doctorType, patientProfile, language
+      );
+      for await (const token of tokenStream) {
+        fullText += token;
+        send({ token });
+      }
+    } catch (streamError) {
+      console.error('Stream error:', streamError.message);
+      const fallback = await aiService.getAIResponse(message, conversation.messages, conversation.doctorType, patientProfile, language);
+      fullText = fallback.text;
+      send({ token: fullText });
+    }
+
+    // Persist conversation
+    conversation.messages.push({ text: fullText, sender: 'bot', timestamp: new Date() });
+    await conversation.save();
+    await Analytics.incrementMetric('totalConsultations');
+
+    send({ done: true, sessionId: conversation.sessionId });
+    res.end();
+  } catch (error) {
+    console.error('Stream endpoint error:', error.message);
+    send({ error: 'Internal server error' });
+    res.end();
   }
 };
 

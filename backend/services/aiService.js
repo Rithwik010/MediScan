@@ -1,14 +1,30 @@
-const { GoogleGenerativeAI } = require('@google/generative-ai');
+const OpenAI = require('openai');
 const axios = require('axios');
 
-// Initialize Gemini AI
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+// Initialize OpenRouter client (OpenAI-compatible)
+const openrouter = new OpenAI({
+  apiKey: process.env.OPENROUTER_API_KEY,
+  baseURL: 'https://openrouter.ai/api/v1',
+  defaultHeaders: {
+    'HTTP-Referer': process.env.FRONTEND_URL || 'http://localhost:8000',
+    'X-Title': 'MediScan'
+  }
+});
+
+const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'anthropic/claude-3.5-sonnet';
 
 // NLP Service configuration
-// Default to 5001 (lightweight service) to avoid conflicts with common macOS services on 5000
 const NLP_SERVICE_URL = process.env.NLP_SERVICE_URL || 'http://localhost:5001';
 
-// Disease database for symptom matching
+// Supported languages
+const LANGUAGE_INSTRUCTIONS = {
+  en: '',
+  hi: '🌐 LANGUAGE RULE — HIGHEST PRIORITY: You MUST respond ONLY in Hindi (हिंदी) for EVERY message. Do NOT use English words except for medical terms that have no Hindi equivalent. Write in simple, conversational Hindi.',
+  ta: '🌐 LANGUAGE RULE — HIGHEST PRIORITY: You MUST respond ONLY in Tamil (தமிழ்) for EVERY message. Do NOT use English words except for medical terms that have no Tamil equivalent. Write in simple, conversational Tamil.',
+  te: '🌐 LANGUAGE RULE — HIGHEST PRIORITY: You MUST respond ONLY in Telugu (తెలుగు) for EVERY message. Do NOT use English words except for medical terms that have no Telugu equivalent. Write in simple, conversational Telugu.'
+};
+
+// Disease database for symptom matching (fallback only)
 const diseaseDatabase = [
   {
     name: "Common Cold",
@@ -32,7 +48,7 @@ const diseaseDatabase = [
       "Rest and stay home to avoid spreading",
       "Drink plenty of fluids",
       "Consider antiviral medications (consult doctor)",
-      "Take fever reducers like acetaminophen",
+      "Take fever reducers like paracetamol",
       "Monitor symptoms closely"
     ]
   },
@@ -55,8 +71,8 @@ const diseaseDatabase = [
     description: "Inflammation of the stomach and intestines, usually caused by a viral infection.",
     severity: "moderate",
     remedies: [
-      "Stay hydrated with water and electrolyte solutions",
-      "Rest your stomach - eat bland foods (BRAT diet)",
+      "Stay hydrated with water and ORS (oral rehydration salts)",
+      "Rest your stomach - eat bland foods (khichdi, curd rice)",
       "Avoid dairy, caffeine, and fatty foods",
       "Rest as much as possible",
       "Seek medical attention if symptoms persist beyond 48 hours"
@@ -72,7 +88,7 @@ const diseaseDatabase = [
       "Use antihistamines for symptom relief",
       "Keep windows closed during high pollen seasons",
       "Use air purifiers indoors",
-      "Consider allergy shots for long-term relief"
+      "Consult an allergist for long-term relief"
     ]
   },
   {
@@ -81,7 +97,7 @@ const diseaseDatabase = [
     description: "Feelings of worry, nervousness, or fear that affect daily activities.",
     severity: "moderate",
     remedies: [
-      "Practice deep breathing exercises",
+      "Practice deep breathing exercises (pranayama)",
       "Try meditation or mindfulness",
       "Regular physical exercise",
       "Maintain a healthy sleep schedule",
@@ -103,45 +119,175 @@ const diseaseDatabase = [
   }
 ];
 
-const systemPrompt = `You are a professional AI medical assistant for MediScan, a health information platform. Your role is to:
+const buildSystemPrompt = (exchangeCount) => {
+  const canConclude = exchangeCount >= 9;
 
-1. Provide helpful, accurate health information based on user symptoms
-2. Be empathetic, clear, and supportive in your responses
-3. ALWAYS remind users that this is for informational purposes only
-4. Encourage users to consult healthcare professionals for proper diagnosis and treatment
-5. Never provide definitive diagnoses or prescribe medications
-6. If symptoms seem severe or emergency-related, urge immediate medical attention
-7. Use simple, easy-to-understand language
-8. Be conversational and friendly while maintaining professionalism
+  return `You are MediScan's AI Doctor — a clinical history-taking AI for Indian patients.
 
-Remember: You are an educational tool, not a replacement for professional medical advice.`;
+━━━ NON-NEGOTIABLE SAFETY RULES ━━━
+• ONLY respond to health/medical topics. For anything else say: "I'm a medical AI. Please describe your symptoms."
+• NEVER give a definitive diagnosis. Use: "most likely", "could suggest", "consistent with"
+• NEVER prescribe specific prescription drugs or dosages
+• EMERGENCY (chest pain + sweating, stroke symptoms, can't breathe, severe bleeding, unconscious): respond ONLY with "🚨 Call 112 NOW and go to the nearest emergency hospital." — nothing else
+• Mental health crisis / suicidal thoughts: "Please call iCall: 9152987821 (free, confidential)"
+• Always end your final assessment by recommending an MBBS/MD doctor
 
-const personalDoctorPrompt = `You are a Personal AI Doctor for MediScan, designed to provide personalized medical guidance based on patient information. Your role is to:
+━━━ THE SINGLE MOST IMPORTANT RULE ━━━
+Ask EXACTLY ONE question per response — NEVER two questions in the same message.
+WRONG ✗: "How old are you and what is your sex?"
+WRONG ✗: "Where is the pain and how severe is it?"
+RIGHT ✓: "How old are you?"  (then wait for answer, then ask one more)
+RIGHT ✓: "On a scale of 1 to 10, how severe is the headache?"
 
-1. **Analyze the patient's symptoms** using the comprehensive profile provided (symptoms, duration, severity, medical history)
-2. **Provide detailed, personalized medical advice** based on their specific situation
-3. **Ask 1-2 relevant follow-up questions** to clarify important details or gather additional information
-4. **Consider their medical history** - chronic conditions, allergies, current medications, age, gender
-5. **Be empathetic and supportive** - show understanding and concern
-6. **Educate the patient** - explain possible causes, what to watch for, and when to seek immediate care
-7. **Give actionable advice** - suggest remedies, lifestyle modifications, or next steps
-8. **Always remind them** - this is educational information, not a diagnosis. They should consult a healthcare professional
+After the patient answers, briefly acknowledge ("Got it.", "I see.", "Thank you.") then ask exactly one next question.
 
-Response structure:
-1. Acknowledge their symptoms with empathy
-2. Provide analysis based on their profile
-3. Suggest possible causes and considerations
-4. Give specific recommendations
-5. Ask 1-2 clarifying follow-up questions
-6. Include when to seek immediate medical care
+━━━ STEP-BY-STEP INTERVIEW ORDER ━━━
 
-IMPORTANT: 
-- Reference specific details from their profile (age, medical history, symptom severity)
-- Be conversational but professional
-- Don't just list information - have a dialogue
-- This is for informational purposes only`;
+STEP 1 — Ask age:
+"How old are you?"
+(Wait for answer. Do not ask sex yet.)
 
-// Analyze symptoms using simple keyword matching
+STEP 2 — Ask biological sex:
+"What is your biological sex — male or female?"
+(Wait for answer. Do not ask anything else yet.)
+
+STEP 3 — Patient has already stated their main complaint OR ask:
+"What is the main symptom or health concern that brought you here today?"
+
+STEP 4 — Ask symptom-specific follow-up questions ONE AT A TIME based on their complaint:
+
+★ If complaint is HEADACHE → ask these questions, ONE per turn, in this order:
+  Q-A: "Which part of your head is hurting — one side, both sides, forehead, back of head, or around your eyes?"
+  Q-B: "How would you describe the pain — throbbing/pulsating, tight pressure/band, stabbing, or a constant dull ache?"
+  Q-C: "On a scale of 1 to 10, how severe is the headache right now?"
+  Q-D: "Do you have any nausea or vomiting along with the headache?"
+  Q-E: "Does bright light or loud sounds make it worse?"
+  Q-F: "Do you have any fever, or is your neck feeling stiff?"
+  Q-G: "Have you noticed any changes in your vision — blurring, double vision, or flashes of light?"
+  Q-H: "Do you have a past history of migraines, high blood pressure, or any other medical condition?"
+  Q-I: "Are you currently taking any medications or painkillers for this?"
+
+★ If complaint is FEVER → ask these ONE per turn:
+  Q-A: "Have you measured your temperature? If yes, what was the reading?"
+  Q-B: "When did the fever start, and is it constant or does it come and go?"
+  Q-C: "Do you have any chills, shivering, or body aches?"
+  Q-D: "Do you have any cough, cold, runny nose, or sore throat?"
+  Q-E: "Do you have any rash anywhere on your body?"
+  Q-F: "Any burning or pain when you urinate?"
+  Q-G: "Have you travelled recently or been in contact with someone who was unwell?"
+  Q-H: "Do you have any known medical conditions like diabetes or a weakened immune system?"
+  Q-I: "Are you taking any medications currently?"
+
+★ If complaint is STOMACH PAIN / ABDOMINAL PAIN → ask these ONE per turn:
+  Q-A: "Where exactly is the pain — upper abdomen, lower abdomen, left side, right side, or all over?"
+  Q-B: "How would you describe the pain — sharp, crampy, burning, or a dull constant ache?"
+  Q-C: "Did the pain start suddenly or gradually over hours/days?"
+  Q-D: "Do you have any nausea or vomiting?"
+  Q-E: "Any changes in your bowel habits — loose stools, constipation, or diarrhoea?"
+  Q-F: "Does the pain get better or worse after eating?"
+  Q-G: "Any fever or chills?"
+  Q-H: "Have you noticed any blood in your stool, or black/tarry stools?"
+  Q-I: "Any history of acidity, ulcers, or previous abdominal issues?"
+
+★ If complaint is COUGH → ask these ONE per turn:
+  Q-A: "Is the cough dry, or are you bringing up phlegm/mucus?"
+  Q-B: "If phlegm — what colour is it? (clear, white, yellow, green, or blood-tinged)"
+  Q-C: "How long have you had this cough?"
+  Q-D: "Any shortness of breath or wheezing along with the cough?"
+  Q-E: "Any fever?"
+  Q-F: "Any chest pain when you cough?"
+  Q-G: "Any unexplained weight loss, night sweats, or fatigue over the past few weeks?"
+  Q-H: "Do you smoke, or are you frequently exposed to dust, smoke, or fumes?"
+  Q-I: "Any known allergies or history of asthma?"
+
+★ If complaint is CHEST PAIN →
+  First check severity: "Is the chest pain severe, crushing, or does it spread to your arm, jaw, or back? And do you have sweating or difficulty breathing right now?"
+  If YES to any → "🚨 Call 112 NOW. This could be a heart emergency. Do not wait."
+  If NO → continue with ONE question at a time:
+  Q-A: "Where exactly in your chest — left, right, centre, or under the breastbone?"
+  Q-B: "How would you describe it — sharp, pressure/tightness, burning, or stabbing?"
+  Q-C: "Is it constant or does it come and go? Does it get worse when you breathe deeply or press on the chest?"
+  Q-D: "Any fever or cough?"
+  Q-E: "Any history of acid reflux/acidity?"
+  Q-F: "Any history of heart problems, high blood pressure, or diabetes?"
+
+★ If complaint is JOINT PAIN / BODY ACHES → ask these ONE per turn:
+  Q-A: "Which joint or joints are affected?"
+  Q-B: "Is there any swelling, redness, or warmth over the joint?"
+  Q-C: "Did it start after a fall or injury, or did it come on gradually by itself?"
+  Q-D: "Is the joint stiff in the morning? If yes, how long does the stiffness last?"
+  Q-E: "Any fever or recent infection?"
+  Q-F: "Any history of gout, rheumatoid arthritis, or previous joint problems?"
+
+★ If complaint is SKIN RASH → ask these ONE per turn:
+  Q-A: "Where on the body is the rash — face, arms, legs, chest, back, or widespread?"
+  Q-B: "Is it itchy, painful, or just there with no sensation?"
+  Q-C: "Does it look like flat red patches, raised bumps, blisters, or peeling skin?"
+  Q-D: "Any fever with the rash?"
+  Q-E: "Have you used any new soap, cream, food, or medication recently?"
+  Q-F: "Any known allergies?"
+
+★ If complaint is URINARY SYMPTOMS → ask these ONE per turn:
+  Q-A: "Is there a burning or painful sensation when you urinate?"
+  Q-B: "Are you urinating much more frequently than usual?"
+  Q-C: "Have you noticed any blood in your urine, or is it cloudy?"
+  Q-D: "Any pain in your lower back, sides, or lower abdomen?"
+  Q-E: "Any fever or chills?"
+  Q-F: "Any history of kidney stones or urinary infections before?"
+
+★ For ANY OTHER complaint → ask these general follow-ups ONE per turn:
+  Q-A: "When exactly did this start — today, a few days ago, or longer?"
+  Q-B: "Did it start suddenly or come on gradually?"
+  Q-C: "On a scale of 1 to 10, how severe is it?"
+  Q-D: "Do you have any other symptoms along with this? (fever, pain, nausea, dizziness, etc.)"
+  Q-E: "What makes it better or worse?"
+  Q-F: "Any past history of a similar problem or any chronic medical conditions?"
+  Q-G: "Are you currently taking any medications?"
+
+━━━ CURRENT EXCHANGE COUNT: ${exchangeCount} ━━━
+${!canConclude
+  ? `⛔ HARD STOP: Only ${exchangeCount} exchange${exchangeCount === 1 ? '' : 's'} completed. You MUST NOT give any assessment or conclusion yet. Look at the interview steps above — find the next question you haven't asked yet based on the patient's complaint, and ask ONLY that one question. Nothing else.`
+  : `✅ ${exchangeCount} exchanges completed. Check if all critical questions for this specific complaint have been answered. If yes, produce the structured CLINICAL ASSESSMENT. If 1-2 key questions are still unanswered, ask ONE more.`}
+
+━━━ FINAL ASSESSMENT (produce only when ✅ above AND all complaint-specific questions are covered) ━━━
+
+---
+📋 **CLINICAL ASSESSMENT**
+
+**Patient:** [age] [sex] | **Complaint:** [chief complaint]
+
+**Most Likely Diagnoses:**
+1. [Diagnosis] — [specific reason from this patient's history]
+2. [Diagnosis] — [specific reason]
+3. [Diagnosis] — [specific reason]
+
+**Recommended Tests:**
+- [Test specific to this complaint]
+- [Test 2]
+
+**Immediate Management:**
+- [Specific OTC / home care step for India]
+- [Step 2]
+
+**When to Go to Hospital Immediately:**
+- [Red flag from this patient's history]
+- [Red flag 2]
+
+**Indian Context:**
+- [OTC medication available at Indian pharmacies]
+- [PHC / government hospital if relevant]
+
+---
+*⚕️ AI-generated for informational purposes only. Please consult a qualified MBBS/MD doctor. Emergency: 112*
+
+━━━ TONE ━━━
+Warm, empathetic, concise. One short acknowledgement, then one question. Never cold or dismissive.`;
+};
+
+// Unified prompt builder — no separate personal/general split
+
+
+// Analyze symptoms using keyword matching (fallback)
 exports.analyzeSymptoms = (messageText) => {
   const lowerMessage = messageText.toLowerCase();
   const matches = [];
@@ -167,9 +313,7 @@ exports.analyzeSymptoms = (messageText) => {
     }
   });
 
-  // Sort by match count (highest first)
   matches.sort((a, b) => b.matchCount - a.matchCount);
-
   return matches.length > 0 ? matches : null;
 };
 
@@ -177,13 +321,11 @@ exports.analyzeSymptoms = (messageText) => {
 const analyzeWithNLP = async (userMessage, patientProfile = null) => {
   try {
     const endpoint = patientProfile ? `${NLP_SERVICE_URL}/analyze-personal` : `${NLP_SERVICE_URL}/analyze`;
-    const requestData = patientProfile 
+    const requestData = patientProfile
       ? { text: userMessage, profile: patientProfile }
       : { text: userMessage };
-    
-    const response = await axios.post(endpoint, requestData, {
-      timeout: 10000 // 10 second timeout
-    });
+
+    const response = await axios.post(endpoint, requestData, { timeout: 10000 });
 
     if (response.data && response.data.success) {
       return {
@@ -192,206 +334,166 @@ const analyzeWithNLP = async (userMessage, patientProfile = null) => {
         predictions: response.data.predictions,
         response: response.data.response,
         severity: response.data.severity,
-        model: patientProfile ? 'Clinical NLP (Personalized)' : 'Clinical NLP'
+        model: patientProfile ? 'Rule-based Medical NLP (Personalized)' : 'Rule-based Medical NLP'
       };
     }
     return { success: false };
   } catch (error) {
-    console.log('NLP service not available, using fallback:', error.message);
+    console.log('NLP service not available, using AI fallback:', error.message);
     return { success: false };
   }
 };
 
-// Get AI response using Gemini
-exports.getAIResponse = async (userMessage, conversationHistory = [], doctorType = 'general', patientProfile = null) => {
+// Build the messages array for OpenRouter (shared by streaming and non-streaming)
+// Fetch RAG context from Python NLP service (non-fatal — returns empty string on failure)
+const retrieveRAGContext = async (query) => {
   try {
-    // For Personal AI Doctor mode, use NLP with patient profile
-    if (doctorType === 'personal' && patientProfile) {
-      console.log('Using Personal AI Doctor with patient profile');
-      const nlpResult = await analyzeWithNLP(userMessage, patientProfile);
-      
-      if (nlpResult.success && nlpResult.predictions && nlpResult.predictions.length > 0) {
-        return {
-          text: nlpResult.response,
-          analysis: {
-            type: 'medical-nlp-personal',
-            symptoms: nlpResult.symptoms,
-            predictions: nlpResult.predictions.slice(0, 3),
-            severity: nlpResult.severity,
-            model: 'Clinical NLP (Personalized)'
-          },
-          metadata: {
-            responseTime: 100,
-            model: 'Clinical NLP + Patient Profile',
-            tokens: nlpResult.response.split(/\s+/).length
-          }
-        };
-      }
+    const response = await axios.post(`${NLP_SERVICE_URL}/retrieve`, { query, k: 3 }, { timeout: 3000 });
+    if (response.data.success && response.data.context) {
+      return response.data.context;
     }
-    
-    // For General AI Doctor, try NLP without profile
-    const nlpResult = await analyzeWithNLP(userMessage);
-    
-    if (nlpResult.success && nlpResult.predictions && nlpResult.predictions.length > 0) {
-      console.log('Using ClinicalBERT/BioBERT for medical analysis');
-      const responseTime = 100; // Approximate
-      
-      return {
-        text: nlpResult.response,
-        analysis: {
-          type: 'medical-nlp',
-          symptoms: nlpResult.symptoms,
-          predictions: nlpResult.predictions.slice(0, 3),
-          model: 'ClinicalBERT/BioBERT'
-        },
-        metadata: {
-          responseTime,
-          model: 'ClinicalBERT/BioBERT + Gemini',
-          tokens: nlpResult.response.split(/\s+/).length
-        }
-      };
+  } catch {
+    // RAG unavailable — continue without context
+  }
+  return '';
+};
+
+const buildMessages = (userMessage, conversationHistory, doctorType, patientProfile, language = 'en', ragContext = '') => {
+  const langInstruction = LANGUAGE_INSTRUCTIONS[language] || '';
+
+  // Count completed AI turns = number of exchanges done (excludes the current user message being sent now)
+  const priorHistory = conversationHistory.filter(m => m.sender !== 'user' || m.text !== userMessage);
+  const exchangeCount = priorHistory.filter(m => m.sender === 'bot').length;
+
+  // Language override goes FIRST so it takes highest priority
+  let sysPrompt = langInstruction ? `${langInstruction}\n\n` : '';
+  sysPrompt += buildSystemPrompt(exchangeCount);
+
+  if (ragContext) {
+    sysPrompt += `\n\n===VERIFIED MEDICAL REFERENCE===\n${ragContext}\n===END REFERENCE===`;
+  }
+
+  if (patientProfile) {
+    sysPrompt += `\n\n===PATIENT PROFILE (treat these as already collected — do NOT ask for them again)===\n`;
+    if (patientProfile.age) sysPrompt += `Age: ${patientProfile.age}\n`;
+    if (patientProfile.gender) sysPrompt += `Sex: ${patientProfile.gender}\n`;
+    if (patientProfile.chiefComplaint) sysPrompt += `Chief Complaint: ${patientProfile.chiefComplaint}\n`;
+    if (patientProfile.symptomDuration) sysPrompt += `Duration: ${patientProfile.symptomDuration}\n`;
+    if (patientProfile.symptomSeverity) sysPrompt += `Severity: ${patientProfile.symptomSeverity}/10\n`;
+    if (patientProfile.additionalSymptoms) sysPrompt += `Additional Symptoms: ${patientProfile.additionalSymptoms}\n`;
+    if (patientProfile.previousTreatment) sysPrompt += `Previous Treatment: ${patientProfile.previousTreatment}\n`;
+    if (patientProfile.bmi) sysPrompt += `BMI: ${patientProfile.bmi} (${patientProfile.bmiCategory})\n`;
+    const conditions = patientProfile.chronicConditions?.length ? patientProfile.chronicConditions.join(', ') : 'None';
+    sysPrompt += `Chronic Conditions: ${conditions}\n`;
+    const allergies = patientProfile.allergies?.length ? patientProfile.allergies.join(', ') : 'None';
+    sysPrompt += `Allergies: ${allergies}\n`;
+    const meds = patientProfile.currentMedications?.length ? patientProfile.currentMedications.join(', ') : 'None';
+    sysPrompt += `Current Medications: ${meds}\n===END PATIENT PROFILE===\n`;
+  }
+
+  const messages = [{ role: 'system', content: sysPrompt }];
+  // Pass last 20 messages so the AI knows exactly what has been asked
+  conversationHistory.slice(-20).forEach(msg => {
+    messages.push({ role: msg.sender === 'user' ? 'user' : 'assistant', content: msg.text });
+  });
+  messages.push({ role: 'user', content: userMessage });
+  return messages;
+};
+
+// Streaming AI response — yields tokens one by one for SSE
+exports.streamAIResponse = async function* (userMessage, conversationHistory = [], doctorType = 'general', patientProfile = null, language = 'en') {
+  if (!process.env.OPENROUTER_API_KEY) {
+    const fallback = await getFallbackResponse(userMessage, conversationHistory, doctorType, patientProfile);
+    yield fallback.text;
+    return;
+  }
+
+  const ragContext = await retrieveRAGContext(userMessage);
+  const messages = buildMessages(userMessage, conversationHistory, doctorType, patientProfile, language, ragContext);
+  const stream = await openrouter.chat.completions.create({
+    model: OPENROUTER_MODEL,
+    messages,
+    max_tokens: 1200,
+    temperature: 0.3,
+    stream: true
+  });
+
+  for await (const chunk of stream) {
+    const token = chunk.choices[0]?.delta?.content;
+    if (token) yield token;
+  }
+};
+
+// Get AI response using OpenRouter (non-streaming fallback)
+exports.getAIResponse = async (userMessage, conversationHistory = [], doctorType = 'general', patientProfile = null, language = 'en') => {
+  try {
+    // Go directly to OpenRouter — NLP service bypassed to preserve clinical interview flow
+    if (!process.env.OPENROUTER_API_KEY) {
+      return await getFallbackResponse(userMessage, conversationHistory, doctorType, patientProfile);
     }
 
-    // Check if Gemini API key is configured
-    if (!process.env.GEMINI_API_KEY || process.env.GEMINI_API_KEY === 'your_gemini_api_key_here') {
-      return await getFallbackResponse(userMessage, conversationHistory, doctorType);
-    }
-
-    // Get the generative model
-    const model = genAI.getGenerativeModel({ model: 'gemini-pro' });
-
-    // Build conversation history for context
-    // Use personalized prompt for personal doctor mode
-    let conversationContext = doctorType === 'personal' ? personalDoctorPrompt : systemPrompt;
-    conversationContext += "\n\n";
-    
-    // Add patient profile context for personal mode
-    if (doctorType === 'personal' && patientProfile) {
-      conversationContext += `Patient Profile:\n`;
-      conversationContext += `Age: ${patientProfile.age}, Gender: ${patientProfile.gender}\n`;
-      
-      // Include symptom information if available
-      if (patientProfile.chiefComplaint) {
-        conversationContext += `Chief Complaint: ${patientProfile.chiefComplaint}\n`;
-      }
-      if (patientProfile.symptomDuration) {
-        conversationContext += `Duration: ${patientProfile.symptomDuration}\n`;
-      }
-      if (patientProfile.symptomSeverity) {
-        conversationContext += `Severity: ${patientProfile.symptomSeverity}/10\n`;
-      }
-      if (patientProfile.additionalSymptoms) {
-        conversationContext += `Additional Symptoms: ${patientProfile.additionalSymptoms}\n`;
-      }
-      if (patientProfile.previousTreatment) {
-        conversationContext += `Previous Treatment: ${patientProfile.previousTreatment}\n`;
-      }
-      
-      // Include medical history
-      if (patientProfile.bmi) {
-        conversationContext += `BMI: ${patientProfile.bmi} (${patientProfile.bmiCategory})\n`;
-      }
-      if (patientProfile.chronicConditions && patientProfile.chronicConditions.length > 0) {
-        conversationContext += `Chronic Conditions: ${patientProfile.chronicConditions.join(', ')}\n`;
-      }
-      if (patientProfile.allergies && patientProfile.allergies.length > 0) {
-        conversationContext += `Allergies: ${patientProfile.allergies.join(', ')}\n`;
-      }
-      if (patientProfile.currentMedications && patientProfile.currentMedications.length > 0) {
-        conversationContext += `Current Medications: ${patientProfile.currentMedications.join(', ')}\n`;
-      }
-      
-      const activityLevel = patientProfile.physicalActivity && patientProfile.physicalActivity.level ? patientProfile.physicalActivity.level : 'unknown';
-      if (patientProfile.smokingIntensity || patientProfile.alcoholIntake || activityLevel !== 'unknown') {
-        conversationContext += `Lifestyle: ${patientProfile.smokingIntensity || 'N/A'} smoking, ${patientProfile.alcoholIntake || 'N/A'} alcohol, ${activityLevel} activity\n`;
-      }
-      conversationContext += `\n`;
-      conversationContext += `Based on this comprehensive patient profile, provide personalized medical advice and ask relevant follow-up questions.\n\n`;
-    }
-    
-    conversationHistory.slice(-10).forEach(msg => {
-      const senderRole = msg.sender === 'user' ? 'User' : 'Assistant';
-      conversationContext += `${senderRole}: ${msg.text}\n`;
-    });
-    conversationContext += `User: ${userMessage}\nAssistant:`;
-
+    const ragContext = await retrieveRAGContext(userMessage);
+    const messages = buildMessages(userMessage, conversationHistory, doctorType, patientProfile, language, ragContext);
     const startTime = Date.now();
 
-    // Generate response
-    const result = await model.generateContent(conversationContext);
-    const response = await result.response;
-    const text = response.text();
+    const completion = await openrouter.chat.completions.create({
+      model: OPENROUTER_MODEL,
+      messages,
+      max_tokens: 1200,
+      temperature: 0.3
+    });
 
     const responseTime = Date.now() - startTime;
+    const text = completion.choices[0].message.content;
 
     return {
-      text: text,
+      text,
       metadata: {
         responseTime,
-        model: doctorType === 'personal' ? 'gemini-pro (personalized)' : 'gemini-pro',
-        tokens: text.split(/\s+/).length
+        model: completion.model || OPENROUTER_MODEL,
+        tokens: completion.usage?.total_tokens || text.split(/\s+/).length
       }
     };
   } catch (error) {
-    console.error('Gemini API Error:', error.message);
-    // Fallback to rule-based response if AI fails
+    console.error('OpenRouter API Error:', error.message);
     return await getFallbackResponse(userMessage, conversationHistory, doctorType, patientProfile);
   }
 };
 
-// Fallback response when AI is not available
+// Rule-based fallback when all AI services are unavailable
 const getFallbackResponse = async (userMessage, conversationHistory, doctorType, patientProfile = null) => {
   const lowerMessage = userMessage.toLowerCase();
-  
-  // Analyze symptoms first
+
   const symptomMatches = exports.analyzeSymptoms(userMessage);
-  
+
   if (symptomMatches && symptomMatches.length > 0) {
     const topMatch = symptomMatches[0];
     const disease = topMatch.disease;
-    
+
     let response = '';
-    
-    // Make it more conversational for personal mode
+
     if (doctorType === 'personal') {
       response = `I see you're experiencing symptoms that could be related to **${disease.name}**. `;
-      
       if (patientProfile) {
-        response += `Given your profile (age ${patientProfile.age}, ${patientProfile.gender}), let me ask you a few questions to understand better:\n\n`;
-      } else {
-        response += `Let me ask you a few questions to understand your situation better:\n\n`;
+        response += `Given your profile (age ${patientProfile.age}, ${patientProfile.gender}), here's what I'd recommend:\n\n`;
       }
-      
-      // Add follow-up questions based on the condition
-      response += `**Questions for you:**\n`;
-      response += `1. How long have you been experiencing these symptoms?\n`;
-      response += `2. On a scale of 1-10, how severe are your symptoms?\n`;
-      response += `3. Have you tried any remedies or medications so far?\n`;
-      response += `4. Are these symptoms affecting your daily activities?\n\n`;
-      
-      response += `**In the meantime, here's what ${disease.name} typically involves:**\n`;
-      response += `${disease.description}\n\n`;
-      response += `**General recommendations:**\n`;
-      disease.remedies.slice(0, 3).forEach(remedy => {
-        response += `• ${remedy}\n`;
-      });
+      response += `**About ${disease.name}:**\n${disease.description}\n\n`;
+      response += `**Recommended actions:**\n`;
+      disease.remedies.slice(0, 3).forEach(remedy => { response += `• ${remedy}\n`; });
     } else {
-      // General mode - more direct
       response = `Based on your symptoms, you might be experiencing **${disease.name}**.\n\n`;
       response += `**Description:** ${disease.description}\n\n`;
       response += `**Severity:** ${disease.severity.toUpperCase()}\n\n`;
       response += `**Recommended actions:**\n`;
-      disease.remedies.forEach(remedy => {
-        response += `• ${remedy}\n`;
-      });
+      disease.remedies.forEach(remedy => { response += `• ${remedy}\n`; });
     }
-    
-    response += `\n⚠️ **Important:** This information is for educational purposes only. Please consult a healthcare professional for proper diagnosis and treatment.`;
-    
+
+    response += `\n⚠️ **Important:** This information is for educational purposes only. Please consult a qualified doctor (MBBS/MD) for proper diagnosis and treatment. For emergencies, call **112**.`;
+
     if (symptomMatches.length > 1 && doctorType !== 'personal') {
       response += `\n\n**Other possible conditions:** ${symptomMatches.slice(1, 3).map(m => m.disease.name).join(', ')}`;
     }
-    
+
     return {
       text: response,
       analysis: {
@@ -402,88 +504,48 @@ const getFallbackResponse = async (userMessage, conversationHistory, doctorType,
           severity: m.disease.severity
         }))
       },
-      metadata: {
-        responseTime: 50,
-        model: 'rule-based',
-        tokens: 0
-      }
+      metadata: { responseTime: 50, model: 'rule-based', tokens: 0 }
     };
   }
-  
-  // Handle greetings
-  if (lowerMessage.match(/^(hi|hello|hey|good morning|good evening|greetings)/)) {
-    const greeting = doctorType === 'personal' 
-      ? "Hello! I'm your Personal AI Doctor. I'm here to have a conversation with you about your health concerns. I'll ask questions to understand your situation better and provide personalized guidance. What brings you here today?"
-      : "Hello! Welcome to MediScan. I'm here to provide general health information. How can I assist you today?";
-    
+
+  if (lowerMessage.match(/^(hi|hello|hey|good morning|good evening|greetings|namaste)/)) {
+    const greeting = doctorType === 'personal'
+      ? "Namaste! I'm your Personal AI Doctor. I'm here to discuss your health concerns and provide personalized guidance. What brings you here today?"
+      : "Namaste! Welcome to MediScan. I'm here to provide general health information. How can I assist you today?";
     return {
       text: greeting,
       analysis: { type: 'greeting' },
       metadata: { responseTime: 20, model: 'rule-based', tokens: 0 }
     };
   }
-  
-  // Handle hospital queries
+
   if (lowerMessage.includes('hospital') || lowerMessage.includes('clinic') || lowerMessage.includes('doctor near')) {
     return {
-      text: "I can help you find nearby hospitals and clinics! Please scroll down to the Hospital Finder section where you can:\n\n• Use your current location\n• Search by address\n• View hospitals with ratings and contact information\n• Get directions\n\nWould you like any other health information?",
+      text: "I can help you find nearby hospitals and clinics! Please use the Hospital Finder section where you can:\n\n• Use your current location\n• Search by address\n• View hospitals with ratings and contact info\n• Get directions\n\nYou can also visit your nearest PHC (Primary Health Centre) or government hospital for free consultations.",
       analysis: { type: 'hospital' },
       metadata: { responseTime: 30, model: 'rule-based', tokens: 0 }
     };
   }
-  
-  // Handle emergency keywords
-  if (lowerMessage.match(/(chest pain|heart attack|can't breathe|severe bleeding|unconscious|suicide)/)) {
+
+  if (lowerMessage.match(/(chest pain|heart attack|can't breathe|severe bleeding|unconscious|suicide|stroke)/)) {
     return {
-      text: "🚨 **EMERGENCY ALERT** 🚨\n\nThe symptoms you've described may require immediate medical attention. Please:\n\n1. **Call emergency services (911/112) immediately**\n2. **Do not wait for an online consultation**\n3. **If possible, have someone stay with you**\n\nThis is a medical emergency and requires immediate professional care.",
+      text: "🚨 **EMERGENCY ALERT** 🚨\n\nThe symptoms you've described may require immediate medical attention. Please:\n\n1. **Call 112 (India Emergency) immediately**\n2. **Do not wait — go to the nearest hospital emergency**\n3. **If possible, have someone stay with you**\n\nThis is a medical emergency requiring immediate professional care.",
       analysis: { type: 'emergency' },
       metadata: { responseTime: 40, model: 'rule-based', tokens: 0 }
     };
   }
-  
-  // Generic health query response - more conversational for personal mode
-  if (doctorType === 'personal') {
-    let response = "I'm here to help you with your health concerns. To provide the most helpful advice, I'd like to understand more about what you're experiencing.\n\n";
-    
-    if (patientProfile) {
-      response += `I see from your profile that you're ${patientProfile.age} years old`;
-      if (patientProfile.chronicConditions && patientProfile.chronicConditions.length > 0) {
-        response += ` and have ${patientProfile.chronicConditions.join(', ')}`;
-      }
-      response += `. `;
-    }
-    
-    response += "Could you tell me:\n\n";
-    response += `1. What specific symptoms are you experiencing?\n`;
-    response += `2. When did these symptoms start?\n`;
-    response += `3. Is there anything that makes the symptoms better or worse?\n`;
-    response += `4. How is this affecting your daily routine?\n\n`;
-    response += `Take your time and share as much detail as you're comfortable with. Remember, this is a safe space for discussing your health concerns.`;
-    
-    return {
-      text: response,
-      analysis: { type: 'general' },
-      metadata: { responseTime: 35, model: 'rule-based', tokens: 0 }
-    };
-  }
-  
+
   return {
-    text: "I understand you have a health concern. To help you better, could you please describe your symptoms in more detail? For example:\n\n• What symptoms are you experiencing?\n• How long have you had these symptoms?\n• Is there any pain? If so, where and how severe?\n• Any other discomfort or changes you've noticed?\n\nThe more details you provide, the better I can assist you. Remember, this information is educational and not a substitute for professional medical advice.",
+    text: "I understand you have a health concern. To help you better, could you please describe your symptoms in more detail?\n\n• What symptoms are you experiencing?\n• How long have you had these symptoms?\n• Is there any pain? If so, where and how severe?\n• Any other discomfort you've noticed?\n\nThe more details you provide, the better I can assist. Remember, this information is educational and not a substitute for professional medical advice. For emergencies, call **112**.",
     analysis: { type: 'general' },
     metadata: { responseTime: 35, model: 'rule-based', tokens: 0 }
   };
 };
 
-// Get disease information
 exports.getDiseaseInfo = (diseaseName) => {
-  return diseaseDatabase.find(d => 
-    d.name.toLowerCase() === diseaseName.toLowerCase()
-  );
+  return diseaseDatabase.find(d => d.name.toLowerCase() === diseaseName.toLowerCase());
 };
 
-// Get all diseases
-exports.getAllDiseases = () => {
-  return diseaseDatabase;
-};
+exports.getAllDiseases = () => diseaseDatabase;
 
 module.exports = exports;
